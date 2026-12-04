@@ -1,5 +1,6 @@
 """Spa Client integration."""
 import asyncio
+from time import monotonic
 from contextlib import suppress
 import homeassistant.util.dt as dt_util
 
@@ -23,6 +24,8 @@ class spaclient:
 
         """ Status update variable """
         self.status_chunk_array = []
+        self._control_status_sequence = 0
+        self._control_status_received = None
 
         """ Status update variables """
         self.hold_mode = 0
@@ -141,6 +144,7 @@ class spaclient:
 
     def _disconnect(self):
         """Close the transport without blocking the event loop."""
+        self._control_status_received = None
         self.socket_is_connected = False
         self.status_chunk_array = []
         if self.socket_s is not None:
@@ -238,12 +242,31 @@ class spaclient:
 
     def _process_message(self, chunk):
 
+        # read_msg has validated framing and CRC. A repeated status frame is
+        # still a physical heartbeat even when no entity value has changed.
+        if chunk[:3] == b'\xff\xaf\x13':
+            if len(chunk) < 28:  # type + 23 status bytes + CRC + terminator
+                self._control_status_received = None
+                self.status_chunk_array = []
+                return True
+            if (chunk == self.status_chunk_array and self.socket_is_connected
+                    and self._control_status_received is not None):
+                self._control_status_sequence += 1
+                self._control_status_received = monotonic()
+                return True
+
         if chunk != self.status_chunk_array:
             if chunk[0:3] == b'\xff\xaf\x13' and ((self.information_loaded and self.additional_information_loaded and self.preferences_loaded and self.configuration_loaded and self.module_identification_loaded) or (self.socket_is_connected == False)):
                 #_LOGGER.info("Status update = %s", chunk[3:]) #Validation point
+                # A failed parse may mutate cached fields before raising.
+                # Do not permit those fields to be treated as a fresh snapshot.
+                self._control_status_received = None
+                self.status_chunk_array = []
                 self.parse_status_update(chunk[3:])
                 self.status_chunk_array = chunk
                 self.socket_is_connected = True
+                self._control_status_sequence += 1
+                self._control_status_received = monotonic()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x23':
@@ -632,6 +655,42 @@ class spaclient:
         self.aux2 = byte_array[15] & 0x10
         self.set_temp = byte_array[20]
         self.standby_mode = 1 if (byte_array[22] & 0x01) == 1 else 0
+
+
+    def get_control_status_snapshot(self):
+        """Return local physical status metadata, or None if unavailable.
+
+        Receipt uses the process monotonic clock. Sequence increases on each
+        accepted physical status frame, including identical frames, and is
+        not reset by reconnect. Consumers must check age themselves.
+        No network I/O or temperature change is performed here.
+        """
+        if (self._control_status_received is None or not self.socket_is_connected
+                or not self.additional_information_loaded or self.temp_scale != "Celsius"):
+            return None
+        if self.temp_range == "High":
+            minimum, maximum = self.get_high_range_min(), self.get_high_range_max()
+        elif self.temp_range == "Low":
+            minimum, maximum = self.get_low_range_min(), self.get_low_range_max()
+        else:
+            return None
+        if not 32 <= minimum <= maximum <= 104:
+            return None
+        minimum = round((minimum - 32) * 5 / 9 * 2) / 2
+        maximum = round((maximum - 32) * 5 / 9 * 2) / 2
+        target = self.set_temp / 2
+        if not minimum <= target <= maximum:
+            return None
+        return {
+            "sequence": self._control_status_sequence,
+            "received": self._control_status_received,
+            "target": target,
+            "minimum": minimum,
+            "maximum": maximum,
+            "connected": True,
+            "scale": self.temp_scale,
+            "range_name": self.temp_range,
+        }
 
 
     def get_aux(self, aux_num):

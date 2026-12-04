@@ -118,6 +118,75 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         await self.spa.get_socket()
         return await asyncio.wait_for(self.peers.get(), 1)
 
+
+    async def test_control_snapshot_heartbeat_and_reconnect(self):
+        self.spa.additional_information_loaded = True
+        self.spa.add_info_high_range_min = 80
+        self.spa.add_info_high_range_max = 104
+        self.spa.information_loaded = self.spa.preferences_loaded = True
+        self.spa.configuration_loaded = self.spa.module_identification_loaded = True
+        _, writer = await self.connect()
+        payload = bytearray(24)
+        payload[2], payload[9], payload[10], payload[20] = 76, 1, 4, 77
+        packet = frame(b"\xff\xaf\x13", payload)
+        self.assertIsNone(self.spa.get_control_status_snapshot())
+        writer.write(packet)
+        await writer.drain()
+        await self.spa.read_msg()
+        first = self.spa.get_control_status_snapshot()
+        self.assertEqual((first["target"], first["minimum"], first["maximum"]), (38.5, 26.5, 40))
+        self.assertEqual(first["range_name"], "High")
+        writer.write(packet)
+        await writer.drain()
+        await self.spa.read_msg()
+        second = self.spa.get_control_status_snapshot()
+        self.assertEqual(second["sequence"], first["sequence"] + 1)
+        self.assertGreaterEqual(second["received"], first["received"])
+        await self.spa.close()
+        self.assertIsNone(self.spa.get_control_status_snapshot())
+        _, writer = await self.connect()
+        self.assertIsNone(self.spa.get_control_status_snapshot())
+        writer.write(packet)
+        await writer.drain()
+        await self.spa.read_msg()
+        self.assertGreater(self.spa.get_control_status_snapshot()["sequence"], second["sequence"])
+
+    async def test_control_snapshot_rejects_bad_status_and_recovers(self):
+        self.spa.additional_information_loaded = True
+        self.spa.add_info_high_range_min = 80
+        self.spa.add_info_high_range_max = 104
+        self.spa.information_loaded = self.spa.preferences_loaded = True
+        self.spa.configuration_loaded = self.spa.module_identification_loaded = True
+        _, writer = await self.connect()
+        payload = bytearray(24)
+        payload[2], payload[9], payload[10], payload[20] = 76, 1, 4, 78
+        packet = frame(b"\xff\xaf\x13", payload)
+        writer.write(packet)
+        await writer.drain()
+        await self.spa.read_msg()
+        first = self.spa.get_control_status_snapshot()
+        corrupt = bytearray(packet)
+        corrupt[-2] ^= 1
+        writer.write(corrupt)
+        await writer.drain()
+        await self.spa.read_msg()
+        self.assertEqual(self.spa.get_control_status_snapshot(), first)
+        # Valid checksum but invalid payload, including partially parsed fields.
+        payload[5] = 255
+        writer.write(frame(b"\xff\xaf\x13", payload))
+        await writer.drain()
+        await self.spa.read_msg()
+        self.assertIsNone(self.spa.get_control_status_snapshot())
+        writer.write(packet)
+        await writer.drain()
+        await self.spa.read_msg()
+        self.assertEqual(self.spa.get_control_status_snapshot()["sequence"], first["sequence"] + 1)
+        writer.write(frame(b"\xff\xaf\x13", b"\x00" * 21))
+        await writer.drain()
+        await self.spa.read_msg()
+        self.assertIsNone(self.spa.get_control_status_snapshot())
+
+
     async def test_fragmented_frame_waits_for_complete_payload(self):
         _, writer = await self.connect()
         read_task = self.task(self.spa.read_msg())
