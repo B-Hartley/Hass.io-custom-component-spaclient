@@ -665,22 +665,30 @@ class spaclient:
         not reset by reconnect. Consumers must check age themselves.
         No network I/O or temperature change is performed here.
         """
+        # The accepted packet is immutable and independent of optimistic
+        # local updates made by setters. Identical received packets refresh
+        # its receipt time, not the locally mutated entity fields.
+        packet = self.status_chunk_array
         if (self._control_status_received is None or not self.socket_is_connected
-                or not self.additional_information_loaded or self.temp_scale != "Celsius"):
+                or not self.additional_information_loaded or len(packet) < 28
+                or packet[:3] != b'\xff\xaf\x13'):
             return None
-        if self.temp_range == "High":
+        payload = packet[3:-2]
+        if not payload[9] & 0x01:
+            return None
+        range_name = "High" if payload[10] & 0x04 else "Low"
+        if range_name == "High":
             minimum, maximum = self.get_high_range_min(), self.get_high_range_max()
-        elif self.temp_range == "Low":
-            minimum, maximum = self.get_low_range_min(), self.get_low_range_max()
         else:
-            return None
+            minimum, maximum = self.get_low_range_min(), self.get_low_range_max()
         if not 32 <= minimum <= maximum <= 104:
             return None
         minimum = round((minimum - 32) * 5 / 9 * 2) / 2
         maximum = round((maximum - 32) * 5 / 9 * 2) / 2
-        target = self.set_temp / 2
+        target = payload[20] / 2
         if not minimum <= target <= maximum:
             return None
+        pumps = ("Off", "Low", "High", None)
         return {
             "sequence": self._control_status_sequence,
             "received": self._control_status_received,
@@ -688,8 +696,10 @@ class spaclient:
             "minimum": minimum,
             "maximum": maximum,
             "connected": True,
-            "scale": self.temp_scale,
-            "range_name": self.temp_range,
+            "scale": "Celsius",
+            "range_name": range_name,
+            "pump1": pumps[payload[11] & 0x03],
+            "pump2": pumps[(payload[11] >> 2) & 0x03],
         }
 
 

@@ -151,6 +151,43 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         await self.spa.read_msg()
         self.assertGreater(self.spa.get_control_status_snapshot()["sequence"], second["sequence"])
 
+    async def test_control_snapshot_ignores_optimistic_mutations(self):
+        self.spa.additional_information_loaded = True
+        self.spa.add_info_high_range_min = 80
+        self.spa.add_info_high_range_max = 104
+        self.spa.information_loaded = self.spa.preferences_loaded = True
+        self.spa.configuration_loaded = self.spa.module_identification_loaded = True
+        _, writer = await self.connect()
+        payload = bytearray(24)
+        payload[2], payload[9], payload[10], payload[11], payload[20] = 76, 1, 4, 6, 77
+        packet = frame(b"\xff\xaf\x13", payload)
+        writer.write(packet)
+        await writer.drain()
+        await self.spa.read_msg()
+        first = self.spa.get_control_status_snapshot()
+        self.assertEqual((first["pump1"], first["pump2"]), ("High", "Low"))
+        self.spa.pump1 = self.spa.pump2 = "Off"
+        self.spa.temp_range = "Low"
+        self.spa.temp_scale = "Fahrenheit"
+        self.spa.set_temp = 56
+        self.assertEqual(self.spa.get_control_status_snapshot(), first)
+        writer.write(packet)
+        await writer.drain()
+        await self.spa.read_msg()
+        next_snapshot = self.spa.get_control_status_snapshot()
+        self.assertEqual(next_snapshot["sequence"], first["sequence"] + 1)
+        self.assertEqual((next_snapshot["pump1"], next_snapshot["pump2"],
+                          next_snapshot["target"], next_snapshot["range_name"]),
+                         ("High", "Low", 38.5, "High"))
+        payload[11] = 0
+        writer.write(frame(b"\xff\xaf\x13", payload))
+        await writer.drain()
+        await self.spa.read_msg()
+        final = self.spa.get_control_status_snapshot()
+        self.assertEqual((final["pump1"], final["pump2"]), ("Off", "Off"))
+        await self.spa.close()
+        self.assertIsNone(self.spa.get_control_status_snapshot())
+
     async def test_control_snapshot_rejects_bad_status_and_recovers(self):
         self.spa.additional_information_loaded = True
         self.spa.add_info_high_range_min = 80
