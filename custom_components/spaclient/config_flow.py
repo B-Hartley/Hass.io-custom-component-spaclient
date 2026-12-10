@@ -1,21 +1,17 @@
 """Config flow for Spa Client integration."""
-import homeassistant.helpers.config_validation as cv
 import voluptuous as vol
 
 # Import the device class from the component that you want to support
 from .const import (
     _LOGGER,
     CONF_SYNC_TIME,
-    DEFAULT_SCAN_INTERVAL,
     DOMAIN,
-    MIN_SCAN_INTERVAL,
 )
 from .spaclient import spaclient
-from homeassistant import config_entries, core, exceptions
+from homeassistant import config_entries, exceptions
 from homeassistant.const import (
     CONF_HOST,
     CONF_NAME,
-    CONF_SCAN_INTERVAL,
 )
 from homeassistant.core import callback
 
@@ -28,22 +24,10 @@ DATA_SCHEMA = vol.Schema(
 )
 
 
-@callback
-def configured_instances(hass):
-    """Return a set of configured Spa Client instances."""
-
-    return {entry.title for entry in hass.config_entries.async_entries(DOMAIN)}
-
-
 class SpaClientConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Spa Client."""
 
     VERSION = 1
-    CONNECTION_CLASS = config_entries.CONN_CLASS_LOCAL_PUSH
-
-    async def async_step_import(self, import_config):
-        """Import a config entry from configuration.yaml."""
-        return await self.async_step_user(import_config)
 
     async def async_step_user(self, user_input=None):
         """Handle the initial step."""
@@ -51,7 +35,7 @@ class SpaClientConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input:
             try:
                 await validate_input(self.hass, user_input)
-                return self.async_create_entry(title="", data=user_input)
+                return self.async_create_entry(title=user_input[CONF_NAME], data=user_input)
             except AlreadyConfigured:
                 return self.async_abort(reason="already_configured")
             except CannotConnect:
@@ -79,7 +63,6 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
 
         data_schema = vol.Schema(
             {
-                vol.Optional(CONF_SCAN_INTERVAL, default=self.config_entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),): vol.All(cv.positive_int, vol.Clamp(min=MIN_SCAN_INTERVAL)),
                 vol.Optional(CONF_SYNC_TIME, default=self.config_entry.options.get(CONF_SYNC_TIME, False),): bool,
             }
         )
@@ -100,8 +83,8 @@ async def validate_input(hass, data):
     finally:
         await spa.close()
 
-    if not connected:                                                    #To switch to development mode, comment out this line
-        raise CannotConnect                                              #To switch to development mode, comment out this line
+    if not connected:
+        raise CannotConnect
 
 
 class CannotConnect(exceptions.HomeAssistantError):
