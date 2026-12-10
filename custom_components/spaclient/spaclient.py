@@ -6,11 +6,13 @@ import homeassistant.util.dt as dt_util
 
 # Import the device class from the component that you want to support
 from .const import _LOGGER
+from .version import CLIENT_VERSION
 from homeassistant.const import UnitOfTemperature
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 IO_TIMEOUT = 5
 REQUEST_TIMEOUT = 15
+KEEPALIVE_INTERVAL = 30
 
 
 class spaclient:
@@ -26,6 +28,7 @@ class spaclient:
         self._connection_losses = 0
         self._outage_since = None
         self._last_connection_error = None
+        self._last_disconnect_reason = None
 
         """ Status update variable """
         self.status_chunk_array = []
@@ -145,22 +148,28 @@ class spaclient:
         except (OSError, TimeoutError) as err:
             self._connection_failures += 1
             self._last_connection_error = type(err).__name__
-            if self._outage_since is None:
-                self._outage_since = monotonic()
-                _LOGGER.warning("Spa TCP connection failed: %s", err)
-            else:
-                _LOGGER.debug("Spa TCP retry failed: %s", err)
-            self._disconnect()
+            _LOGGER.debug("Spa TCP connection failed: %s", err)
+            self._disconnect(reason="connect_error")
             return False
         return True
 
-    def _disconnect(self):
-        """Close the transport without blocking the event loop."""
-        if self.socket_is_connected:
+    def _record_connection_failure(self, reason, *, status_lost=False):
+        """Record a bounded reason without exposing an address or exception text."""
+        if status_lost:
             self._connection_losses += 1
-            if self._outage_since is None:
-                self._outage_since = monotonic()
-            _LOGGER.warning("Spa status connection lost")
+        self._last_disconnect_reason = reason
+        if self._outage_since is None:
+            self._outage_since = monotonic()
+            _LOGGER.warning("Spa connection unavailable (%s)", reason)
+
+    def _disconnect(self, *, reason=None):
+        """Close without blocking; an intentional close is not a connection loss."""
+        if reason is None:
+            self._outage_since = None
+        else:
+            self._record_connection_failure(
+                reason, status_lost=self.socket_is_connected
+            )
         self._control_status_received = None
         self.socket_is_connected = False
         self.status_chunk_array = []
@@ -172,13 +181,17 @@ class spaclient:
     def get_connection_diagnostics(self):
         """Read-only counters for the lifetime of this client instance."""
         now = monotonic()
+        tcp_open = self.socket_s is not None and not self.socket_s.is_closing()
         return {
-            "tcp_open": self.socket_s is not None,
-            "status_connected": self.socket_is_connected,
+            "client_version": CLIENT_VERSION,
+            "tcp_open": tcp_open,
+            "status_connected": (self.socket_is_connected and tcp_open
+                                 and self._control_status_received is not None),
             "attempts": self._connection_attempts,
             "tcp_failures": self._connection_failures,
             "status_losses": self._connection_losses,
             "last_tcp_error_type": self._last_connection_error,
+            "last_disconnect_reason": self._last_disconnect_reason,
             "outage_seconds": None if self._outage_since is None else max(0, now - self._outage_since),
             "status_age_seconds": None if self._control_status_received is None else max(0, now - self._control_status_received),
         }
@@ -193,18 +206,48 @@ class spaclient:
                     await writer.wait_closed()
 
     async def validate_connection(self):
+        writer = None
         try:
             async with asyncio.timeout(REQUEST_TIMEOUT):
                 if not await self.get_socket():
+                    return False
+                writer = self.socket_s
+                if not await self._send_keepalive():
                     return False
                 while not self.socket_is_connected:
                     if not await self.read_msg():
                         return False
                     await asyncio.sleep(0)
         except TimeoutError:
-            self._disconnect()
+            if self.socket_s is writer:
+                self._disconnect(reason="validation_timeout")
+            elif self.socket_s is None and self._outage_since is None:
+                # The outer timeout can cancel read_msg, which closes its
+                # partial frame before the timeout is raised here.
+                self._record_connection_failure("validation_timeout")
             return False
+        except asyncio.CancelledError:
+            if self.socket_s is writer:
+                self._disconnect()
+            raise
         return self.socket_is_connected
+
+    async def _send_keepalive(self):
+        """Send a read-only probe; only the normal reader consumes responses."""
+        writer = self.socket_s
+        if writer is None:
+            return False
+        try:
+            self.send_message(b'\x0a\xbf\x22', b'\x20\x00\x00')
+            async with asyncio.timeout(IO_TIMEOUT):
+                await writer.drain()
+        except (OSError, TimeoutError) as err:
+            if self.socket_s is writer:
+                self._disconnect(
+                    reason="write_timeout" if isinstance(err, TimeoutError) else "write_error"
+                )
+            return False
+        return self.socket_s is writer
 
     async def keep_alive_call(self):
         while True:
@@ -212,16 +255,11 @@ class spaclient:
             # The reader independently checks framing and disconnects on EOF.
             if self.socket_s is None:
                 await self.get_socket()
-            else:
-                writer = self.socket_s
-                try:
-                    self.send_message(b'\x0a\xbf\x22', b'\x20\x00\x00')
-                    async with asyncio.timeout(IO_TIMEOUT):
-                        await writer.drain()
-                except (OSError, TimeoutError):
-                    if self.socket_s is writer:
-                        self._disconnect()
-            await asyncio.sleep(30)
+            # A newly opened gateway may wait for a request before publishing
+            # status. Probe now, before the reader's shorter I/O timeout.
+            if self.socket_s is not None:
+                await self._send_keepalive()
+            await asyncio.sleep(KEEPALIVE_INTERVAL)
 
     def compute_checksum(self, length, payload):
         crc = 0xb5
@@ -256,7 +294,9 @@ class spaclient:
             except (OSError, EOFError, TimeoutError) as err:
                 _LOGGER.debug("Spa connection lost: %s", err)
                 if self._reader is reader:
-                    self._disconnect()
+                    reason = ("read_timeout" if isinstance(err, TimeoutError) else
+                              "read_eof" if isinstance(err, EOFError) else "read_error")
+                    self._disconnect(reason=reason)
                 return False
             except asyncio.CancelledError:
                 # A cancelled partial read cannot safely resume framing.
@@ -953,6 +993,9 @@ class spaclient:
 
     async def _request(self, message_type, payload, loaded_attribute):
         """Wait a bounded time for initialization replies, without blocking HA."""
+        writer = self.socket_s
+        was_connected = self.socket_is_connected
+        first_sequence = self._control_status_sequence
         try:
             async with asyncio.timeout(REQUEST_TIMEOUT):
                 self.send_message(message_type, payload)
@@ -961,8 +1004,18 @@ class spaclient:
                         raise ConnectionError("Spa disconnected while waiting for a reply")
                     # Buffered status frames must not starve other tasks or the timeout.
                     await asyncio.sleep(0)
-        except (ConnectionError, TimeoutError):
-            self._disconnect()
+        except (ConnectionError, TimeoutError) as err:
+            reason = "request_timeout" if isinstance(err, TimeoutError) else "read_error"
+            if self.socket_s is writer:
+                self._disconnect(reason=reason)
+            elif self.socket_s is None and self._outage_since is None:
+                # A request deadline can cancel a partial read. Preserve the
+                # intentional-cancellation behaviour of read_msg, then record
+                # this deadline as a failure of the owning request.
+                self._record_connection_failure(
+                    reason,
+                    status_lost=was_connected or self._control_status_sequence > first_sequence,
+                )
             raise
 
     def send_filter_cycles_config(self):
@@ -999,7 +1052,7 @@ class spaclient:
             self.socket_s.write(message)
             return True
         except OSError:
-            self._disconnect()
+            self._disconnect(reason="write_error")
             raise
 
     async def send_module_identification_request(self):
