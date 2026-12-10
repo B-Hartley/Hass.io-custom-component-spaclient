@@ -23,6 +23,7 @@ class spaclient:
         self.socket_s = None
         self._reader = None
         self.socket_host_ip = host_ip
+        self._listeners = set()
         self._connection_attempts = 0
         self._connection_failures = 0
         self._connection_losses = 0
@@ -164,6 +165,7 @@ class spaclient:
 
     def _disconnect(self, *, reason=None):
         """Close without blocking; an intentional close is not a connection loss."""
+        was_connected = self.socket_is_connected
         if reason is None:
             self._outage_since = None
         else:
@@ -177,6 +179,21 @@ class spaclient:
             self.socket_s.close()
         self.socket_s = None
         self._reader = None
+        if was_connected:
+            self._notify()
+
+    def add_listener(self, listener):
+        """Call listener() on every change; return a function that removes it."""
+        self._listeners.add(listener)
+        return lambda: self._listeners.discard(listener)
+
+    def _notify(self):
+        """Tell the entities that the spa's state or availability changed."""
+        for listener in list(self._listeners):
+            try:
+                listener()
+            except Exception:  # A failing entity must not stop the reader
+                _LOGGER.exception("Error while updating a Spa Client entity")
 
     def get_connection_diagnostics(self):
         """Read-only counters for the lifetime of this client instance."""
@@ -251,14 +268,17 @@ class spaclient:
 
     async def keep_alive_call(self):
         while True:
-            # Do not make fault-log responses a condition of TCP availability.
-            # The reader independently checks framing and disconnects on EOF.
-            if self.socket_s is None:
-                await self.get_socket()
-            # A newly opened gateway may wait for a request before publishing
-            # status. Probe now, before the reader's shorter I/O timeout.
-            if self.socket_s is not None:
-                await self._send_keepalive()
+            try:
+                # Do not make fault-log responses a condition of TCP availability.
+                # The reader independently checks framing and disconnects on EOF.
+                if self.socket_s is None:
+                    await self.get_socket()
+                # A newly opened gateway may wait for a request before publishing
+                # status. Probe now, before the reader's shorter I/O timeout.
+                if self.socket_s is not None:
+                    await self._send_keepalive()
+            except Exception:
+                _LOGGER.exception("Unexpected error in the spa keep-alive")
             await asyncio.sleep(KEEPALIVE_INTERVAL)
 
     def compute_checksum(self, length, payload):
@@ -348,46 +368,55 @@ class spaclient:
                     self._outage_since = None
                 self._control_status_sequence += 1
                 self._control_status_received = monotonic()
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x23':
                 #_LOGGER.info("Filter cycles response = %s", chunk[3:]) #Validation point
                 self.parse_filter_cycles_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x24' and self.information_loaded != True:
                 #_LOGGER.info("Information response = %s", chunk[3:]) #Validation point
                 self.parse_information_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x25' and self.additional_information_loaded != True:
                 #_LOGGER.info("Additional information response = %s", chunk[3:]) #Validation point
                 self.parse_additional_information_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x26' and self.preferences_loaded != True:
                 #_LOGGER.info("Preferences response = %s", chunk[3:]) #Validation point
                 self.parse_preferences_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x28':
                 #_LOGGER.info("Fault log response = %s", chunk[3:]) #Validation point
                 self.parse_fault_log_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x2b':
                 #_LOGGER.info("GFCI test response = %s", chunk[3:]) #Validation point
                 self.parse_gfci_test_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x2e' and self.configuration_loaded != True:
                 #_LOGGER.info("Configuration response = %s", chunk[3:]) #Validation point
                 self.parse_configuration_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x94' and self.module_identification_loaded != True:
                 #_LOGGER.info("Module identification response = %s", chunk[3:]) #Validation point
                 self.parse_module_identification_response(chunk[3:])
+                self._notify()
                 return True
 
         return True
@@ -395,7 +424,10 @@ class spaclient:
     async def read_all_msg(self):
         while True:
             if self.socket_s is not None:
-                await self.read_msg()
+                try:
+                    await self.read_msg()
+                except Exception:  # Never stop reading: log and go on with the next frame
+                    _LOGGER.exception("Unexpected error while reading the spa")
             await asyncio.sleep(.1)
 
 
@@ -671,7 +703,7 @@ class spaclient:
         CT: Current Temperature (divide by two if in Celsius; 0xFF if unknown)
         HH: Hour (always 0-23, even in 12 hour mode; flag is used to control display)
         MM: Minute (0-59)
-        F2: 0x03 = Heating Mode (0 = Ready, 1 = Rest, 3 = Ready in rest)
+        F2: 0x03 = Heating Mode (0 = Ready, 1 = Rest, 2 = Ready in rest; 3 is also reported as Ready in rest)
         06: Reminder Type (0x00 = None, 0x04 = Clean filter, 0x0A = Check the pH, 0x09 = Check the sanitizer, 0x1E = Fault?)
         TA: Sensor A Temperature / Hold Timer (Minutes if Hold Mode else Temperature (scaled by Temperature Scale) if A/B Temps else 0x00)
         TB: Sensor B Temperature (0x00 if A/B Temps if OFF else Temperature (scaled by Temperature Scale))
@@ -685,11 +717,11 @@ class spaclient:
                          0x30 for pump 3 (or, shift 4 bits right, and then mask to 0x03)
                          0xC0 for pump 4 (or, shift 6 bits right, and then mask to 0x03)
         P2: Pump status: 0x03 for pump 5
-                         0xC0 for pump 6 (or, shift 6 bits right, and then mask to 0x03)
+                         0x0C for pump 6 (or, shift 2 bits right, and then mask to 0x03)
         F5: 0x02 = Circulation pump (0 = OFF, 1 = ON)
             0x0C = Blower (0 = OFF, 3 = ON)
         LF: Light 1: 0x03 == 0x03 for ON
-            Light 2: 0xC0 == 0x03 for ON (or, shift 6 bits right, and then mask to 0x03)
+            Light 2: 0x0C == 0x03 for ON (or, shift 2 bits right, and then mask to 0x03)
         F6: 0x01 = Mister
             0x08 = Aux1
             0x10 = Aux2
@@ -714,11 +746,7 @@ class spaclient:
         self.current_temp = byte_array[2] if (byte_array[2] != 255) else None
         self.hour = byte_array[3]
         self.minute = byte_array[4]
-        # The documented Ready-in-Rest code is 3, not tuple index 2.
-        modes = {0: "Ready", 1: "Rest", 3: "Ready in Rest"}
-        if byte_array[5] not in modes:
-            raise ValueError("Unknown heat mode")
-        self.heat_mode = modes[byte_array[5]]
+        self.heat_mode = ("Ready", "Rest", "Ready in Rest", "Ready in Rest")[byte_array[5] & 0x03]
         self.hold_mode_remain_time = byte_array[7] if self.hold_mode else 0
         self.temp_scale = "Fahrenheit" if (byte_array[9] & 0x01 == 0) else "Celsius"
         self.time_scale = "12 Hr" if (byte_array[9] & 0x02 == 0) else "24 Hr"
@@ -730,14 +758,14 @@ class spaclient:
         self.pump3 = ("Off", "Low", "High")[byte_array[11] >> 4 & 0x03]
         self.pump4 = ("Off", "Low", "High")[byte_array[11] >> 6 & 0x03]
         self.pump5 = ("Off", "Low", "High")[byte_array[12] & 0x03]
-        self.pump6 = ("Off", "Low", "High")[byte_array[12] >> 6 & 0x03]
+        self.pump6 = ("Off", "Low", "High")[byte_array[12] >> 2 & 0x03]
         self.circ_pump = byte_array[13] & 0x02
         self.blower =  "Off" if (byte_array[13] & 0x0c) >> 2 == 0 else "On"
         self.light1 = byte_array[14] & 0x03 == 0x03
-        self.light2 = byte_array[14] >> 6 & 0x03 == 0x03
+        self.light2 = byte_array[14] >> 2 & 0x03 == 0x03
         self.mister = "Off" if (byte_array[15] & 0x01) == 0 else "On"
-        self.aux1 = byte_array[15] & 0x08
-        self.aux2 = byte_array[15] & 0x10
+        self.aux1 = "Off" if (byte_array[15] & 0x08) == 0 else "On"
+        self.aux2 = "Off" if (byte_array[15] & 0x10) == 0 else "On"
         self.set_temp = byte_array[20]
         self.standby_mode = 1 if (byte_array[22] & 0x01) == 1 else 0
 
@@ -784,7 +812,7 @@ class spaclient:
         elif payload[0] != 0 or payload[22] != 0:
             native_mode = "unknown"
         else:
-            native_mode = {0: "ready", 1: "rest", 3: "ready_in_rest"}.get(payload[5], "unknown")
+            native_mode = {0: "ready", 1: "rest", 2: "ready_in_rest", 3: "ready_in_rest"}[payload[5] & 0x03]
         return {
             "sequence": self._control_status_sequence,
             "received": self._control_status_received,
@@ -860,14 +888,10 @@ class spaclient:
             return self.filter_2_begins_minute
 
     def get_filter_ends(self, filter_num):
-        if filter_num == 1:
-            if self.filter_1_begins_hour + self.filter_1_runs_hour >= 24:
-                return "%02d:%02d" % (self.filter_1_begins_hour + self.filter_1_runs_hour - 24, self.filter_1_begins_minute + self.filter_1_runs_minute)
-            return "%02d:%02d" % (self.filter_1_begins_hour + self.filter_1_runs_hour, self.filter_1_begins_minute + self.filter_1_runs_minute)
-        else:
-            if self.filter_2_begins_hour + self.filter_2_runs_hour >= 24:
-                return "%02d:%02d" % (self.filter_2_begins_hour + self.filter_2_runs_hour - 24, self.filter_2_begins_minute + self.filter_2_runs_minute)
-            return "%02d:%02d" % (self.filter_2_begins_hour + self.filter_2_runs_hour, self.filter_2_begins_minute + self.filter_2_runs_minute)
+        begins = self.get_filter_begins_hour(filter_num) * 60 + self.get_filter_begins_minute(filter_num)
+        runs = self.get_filter_runs_hour(filter_num) * 60 + self.get_filter_runs_minute(filter_num)
+        # Carry the minutes into the hours, and wrap past midnight
+        return "%02d:%02d" % divmod((begins + runs) % 1440, 60)
 
     def get_filter_mode(self, filter_num):
         if filter_num == 1:
@@ -1071,10 +1095,12 @@ class spaclient:
         try:
             # StreamWriter buffers the complete frame; it never waits for network I/O.
             self.socket_s.write(message)
-            return True
         except OSError:
             self._disconnect(reason="write_error")
             raise
+        # Publish optimistic entity changes after setters return, as in upstream.
+        asyncio.get_running_loop().call_soon(self._notify)
+        return True
 
     async def send_module_identification_request(self):
         await self._request(b'\x0a\xbf\x04', b'', "module_identification_loaded")
@@ -1145,7 +1171,10 @@ class spaclient:
     def set_heat_mode(self, value):
         if self.heat_mode == value:
             return
-        self.send_toggle_message(0x51)
+        # Ready in Rest -> Rest takes one toggle, Ready in Rest -> Ready takes two
+        toggles = 2 if self.heat_mode == "Ready in Rest" and value == "Ready" else 1
+        for _ in range(toggles):
+            self.send_toggle_message(0x51)
         self.heat_mode = value
 
     def set_hold_mode(self, value):
@@ -1214,8 +1243,11 @@ class spaclient:
         if pump_num == 6:
             self.pump6 = value
 
-    def set_standby_mode(self):
+    def set_standby_mode(self, value):
+        if self.standby_mode == value:
+            return
         self.send_toggle_message(0x1d)
+        self.standby_mode = value
 
     def set_temp_range(self, value):
         if self.temp_range == value:

@@ -2,10 +2,8 @@
 # Import the device class from the component that you want to support
 from . import SpaClientDevice
 from .const import _LOGGER, DOMAIN, ICONS, FAULT_MSG, SPA
-from datetime import timedelta
 from homeassistant.components.sensor import SensorEntity
 
-SCAN_INTERVAL = timedelta(seconds=1)
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
@@ -25,6 +23,7 @@ class SpaFaultLog(SpaClientDevice, SensorEntity):
     def __init__(self, spaclient, config_entry):
         """Initialize the device."""
         super().__init__(spaclient, config_entry)
+        self._attr_translation_key = "last_known_fault"
         self._spaclient = spaclient
         self._sensor_type = None
         self._icon = ICONS.get('Fault Log')
@@ -38,11 +37,6 @@ class SpaFaultLog(SpaClientDevice, SensorEntity):
     def device_class(self):
         """Return the class of this sensor."""
         return self._sensor_type
-
-    @property
-    def name(self):
-        """Return the name of the sensor."""
-        return 'Last Known Fault'
 
     @property
     def icon(self):

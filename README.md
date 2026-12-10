@@ -10,17 +10,13 @@
 
 </span>
 
-## Development fork preview
-
-The `feature/physical-status-snapshot` branch of this fork contains the **3.4.1.dev2** development build for physical packet observation and connection diagnosis. It includes immediate read-only requests after connecting, status-independent keepalives, integration-local brand assets, packet-derived water/heater/native-mode evidence, and the optional [connection diagnostics](docs/connection-diagnostics.md) used by Hot Tub Manager.
-
-This is a development build of the upstream integration credited below. The upstream `v3.4` release label does not identify this code. Use the intended branch/revision when updating, restart Home Assistant, and verify the running `client_version` through Download diagnostics or the Hot Tub Manager card. If your installer only offers upstream releases, manually copy this branch's complete `custom_components/spaclient` directory, including `version.py` and `brand`, using the manual installation procedure below. Keep one configured Spa Client integration for each spa.
-
-The connection changes have loopback transport regression coverage. They do not establish the cause of a particular gateway's network outages and do not commission Hot Tub Manager to control it. Existing native filtration and entity command APIs remain in place.
-
 Since the event where my spa emptied when it was -30°C outside and it took me a while to find out (luckily, more fear than harm!)... I tried to find a solution to better supervise my spa! Initially, I wanted to replicate my iPhone's **Coast Spas** App in Home Assistant so that I could create notifications, track, control and automate/script some stuff. I was also looking to replicate my home automation in the **Home** App to simplify my family's access to all my different platforms. Home Assistant was the perfect fit for that!
 
 **Spa Client** is inspired by several similar projects and the work of many people. With version 2.0 and later, several elements have been improved in order to represent the App **Coast Spas** as faithfully as possible. During installation, all the components are created according to the configuration of your spa!
+
+## Hot Tub Manager development fork
+
+This branch reconciles upstream v3.6 (push entities, native temperature API and protocol fixes) with physical-status snapshots and bounded, status-independent reconnect diagnostics. Version `3.6.1.dev1` identifies the fork; upstream v3.6 does not provide its physical-evidence contract. Use this repository and the verified revision, not an upstream HACS upgrade. Keep existing automations and native filtration in place until commissioning. The diagnostics endpoint exports allowlisted connection fields, not raw frames or identifiers.
 
 ## What you need
 
@@ -89,18 +85,36 @@ Temperature Range | Switch | ✓ | Low, High
 
 Option | Tested
 ------ | ------
-Entities polling rate (seconds) | Not yet implemented!
 Time sync with Home Assistant | ✓
 
 ✓ = Tested and working properly  
 ? = Need your help to validate if this working properly (I don't have these options on my spa)
 
+## Reporting a problem
+
+When reporting a problem, please attach the diagnostics file: **Settings > Devices & services > Spa Client > ⋮ > Download diagnostics**. The spa's IP address and MAC address are removed from it automatically.
+
+## Development
+
+No spa? `tests/fake_spa.py` emulates a bwa Wi-Fi Module with every piece of equipment (6 pumps, 2 lights, circulation pump, blower, mister, 2 auxiliaries). It only needs Python 3.8+:
+
+```
+python tests/fake_spa.py            # options: --celsius, --single-speed (pumps)
+```
+
+Then add the Spa Client integration with the IP address of the computer running the emulator. Commands from Home Assistant change the emulated spa, and the water slowly heats up to the set temperature.
+
+The unit tests use the same emulator and need Python 3.11+:
+
+```
+python -m unittest discover -s tests -v
+```
+
 ## Task List
 
 ### To do
 
-- [ ] Bring back the ability to configure this custom component via the entries in configuration.yaml
-- [ ] Change the way I update entities (from polling mode to subscribing to updates)
+- None at the moment
 
 ### Completed
 
