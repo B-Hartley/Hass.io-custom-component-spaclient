@@ -2,10 +2,8 @@
 # Import the device class from the component that you want to support
 from . import SpaClientDevice
 from .const import _LOGGER, DOMAIN, ICONS, SPA
-from datetime import timedelta
 from homeassistant.components.binary_sensor import BinarySensorEntity
 
-SCAN_INTERVAL = timedelta(seconds=1)
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
@@ -31,6 +29,7 @@ class CircPump(SpaClientDevice, BinarySensorEntity):
     def __init__(self, spaclient, config_entry):
         """Initialize the device."""
         super().__init__(spaclient, config_entry)
+        self._attr_translation_key = "circulation_pump"
         self._spaclient = spaclient
         self._sensor_type = None
         self._icon = ICONS.get('Circulation Pump')
@@ -44,11 +43,6 @@ class CircPump(SpaClientDevice, BinarySensorEntity):
     def device_class(self):
         """Return the class of this binary sensor."""
         return self._sensor_type
-
-    @property
-    def name(self):
-        """Return the name of the binary sensor."""
-        return 'Circulation Pump'
 
     @property
     def icon(self):
@@ -72,6 +66,8 @@ class FilterCycle(SpaClientDevice, BinarySensorEntity):
     def __init__(self, filter_num, spaclient, config_entry):
         """Initialize the device."""
         super().__init__(spaclient, config_entry)
+        self._attr_translation_key = "filter_cycle_status"
+        self._attr_translation_placeholders = {"number": str(filter_num)}
         self._filter_num = filter_num
         self._spaclient = spaclient
         self._sensor_type = None
@@ -86,11 +82,6 @@ class FilterCycle(SpaClientDevice, BinarySensorEntity):
     def device_class(self):
         """Return the class of this binary sensor."""
         return self._sensor_type
-
-    @property
-    def name(self):
-        """Return the name of the binary sensor."""
-        return 'Filter Cycle ' + str(self._filter_num) + ' Status'
 
     @property
     def extra_state_attributes(self):

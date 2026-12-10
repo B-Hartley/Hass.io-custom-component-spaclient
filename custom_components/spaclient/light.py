@@ -2,10 +2,8 @@
 # Import the device class from the component that you want to support
 from . import SpaClientDevice
 from .const import _LOGGER, DOMAIN, SPA
-from datetime import timedelta
 from homeassistant.components.light import ColorMode, LightEntity
 
-SCAN_INTERVAL = timedelta(seconds=1)
 
 
 async def async_setup_entry(hass, config_entry, async_add_entities):
@@ -29,6 +27,8 @@ class SpaLight(SpaClientDevice, LightEntity):
     def __init__(self, light_num, spaclient, config_entry):
         """Initialize the device."""
         super().__init__(spaclient, config_entry)
+        self._attr_translation_key = "light"
+        self._attr_translation_placeholders = {"number": str(light_num)}
         self._light_num = light_num
         self._spaclient = spaclient
 
@@ -36,11 +36,6 @@ class SpaLight(SpaClientDevice, LightEntity):
     def unique_id(self) -> str:
         """Return a unique ID."""
         return f"{self._spaclient.get_macaddr().replace(':', '')}#light_{str(self._light_num)}"
-
-    @property
-    def name(self):
-        """Return the name of the device."""
-        return 'Light ' + str(self._light_num)
 
     @property
     def color_mode(self):

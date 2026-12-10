@@ -231,7 +231,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         payload[2], payload[9], payload[10], payload[20] = 76, 1, 4, 77
         for f0, f1, mode, operation, expected in (
             (0,0,0,0,"ready"), (0,0,1,0,"rest"),
-            (0,0,3,0,"ready_in_rest"), (5,0,0,0,"hold"),
+            (0,0,2,0,"ready_in_rest"), (0,0,3,0,"ready_in_rest"),
+            (0,0,0x80,0,"ready"), (0,0,0x83,0,"ready_in_rest"), (5,0,0,0,"hold"),
             (0,0,0,0x40,"hold"), (0,0,0,1,"standby"),
             (1,0,0,0,"priming"), (0,1,0,0,"priming"),
             (0x17,0,0,0,"unknown"), (0,0,0,0x80,"unknown"),
@@ -268,7 +269,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         await self.spa.read_msg()
         self.assertEqual(self.spa.get_control_status_snapshot(), first)
         # Valid checksum but invalid payload, including partially parsed fields.
-        payload[5] = 255
+        payload[11] = 3  # reserved pump status is malformed
         writer.write(frame(b"\xff\xaf\x13", payload))
         await writer.drain()
         await self.spa.read_msg()
@@ -701,7 +702,6 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.spa.validate_connection = AsyncMock(return_value=True)
         self.spa.close = AsyncMock(wraps=self.spa.close)
         self.spa.set_current_time = AsyncMock()
-        self.spa.print_variables = Mock()
         for name in (
             "send_additional_information_request", "send_configuration_request",
             "send_fault_log_request", "send_filter_cycles_request",
@@ -727,7 +727,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             return Mock()
 
         self.entry = types.SimpleNamespace(
-            entry_id="test_entry", data={"host": "127.0.0.1"},
+            entry_id="test_entry", title="Spa Client", data={"host": "127.0.0.1"},
             options={"sync_time": True}, add_update_listener=Mock(return_value=Mock()),
             async_on_unload=self.unload_callbacks.append,
         )

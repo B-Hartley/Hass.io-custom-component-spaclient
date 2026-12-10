@@ -1,0 +1,3 @@
+# Upstream v3.6 reconciliation
+
+Integrates the v3.6 platform files, configuration flow, translations, emulator and native temperature API. Keeps fork transport deadlines, immediate probes, physical packet snapshots and redacted connection diagnostics. Push listeners are notified for changed physical state, disconnects and command updates, not for identical heartbeats. Heat-mode decoding uses the upstream two-bit mask, including both Ready-in-Rest values. The upstream emulator and fork physical-regression tests must both pass before deployment. This branch does not enable or commission a controller.

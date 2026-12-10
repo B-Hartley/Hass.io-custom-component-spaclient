@@ -1,67 +1,36 @@
 """Init file for Spa Client integration."""
 import asyncio
-import homeassistant.helpers.config_validation as cv
-import voluptuous as vol
 
-# Import the device class from the component that you want to support
 from .const import (
     _LOGGER,
     CONF_SYNC_TIME,
-    DEFAULT_SCAN_INTERVAL,
     DOMAIN,
-    ICONS,
-    MIN_SCAN_INTERVAL,
     SPA,
     SPACLIENT_COMPONENTS,
 )
 from .spaclient import spaclient
-from homeassistant.config_entries import SOURCE_IMPORT
 from homeassistant.const import (
     CONF_HOST,
     CONF_NAME,
-    CONF_SCAN_INTERVAL,
     EVENT_HOMEASSISTANT_STOP,
 )
 from homeassistant.exceptions import ConfigEntryNotReady
+import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.entity import Entity
 
-
-CONFIG_SCHEMA = vol.Schema(
-    {
-        DOMAIN: vol.Schema(
-            {
-                vol.Required(CONF_HOST): cv.string,
-                vol.Required(CONF_NAME): cv.string,
-                vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): vol.All(cv.positive_int, vol.Clamp(min=MIN_SCAN_INTERVAL)),
-                vol.Optional(CONF_SYNC_TIME, default=False): bool,
-            }
-        )
-    },
-    extra=vol.ALLOW_EXTRA,
-)
-
-
-async def async_setup(hass, base_config):
-    """Configure the Spa Client component using flow only."""
-
-    hass.data.setdefault(DOMAIN, {})
-
-    if DOMAIN in base_config:
-        for entry in base_config[DOMAIN]:
-            hass.async_create_task(
-                hass.config_entries.flow.async_init(
-                    DOMAIN, context={"source": SOURCE_IMPORT}, data=entry
-                )
-            )
-    return True
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 async def async_setup_entry(hass, config_entry):
     """Set up Spa Client from a config entry."""
 
+    if not config_entry.title:
+        # Entries created before v3.5 were saved without a title.
+        hass.config_entries.async_update_entry(config_entry, title=config_entry.data.get(CONF_NAME, "Spa Client"))
+
     spa = spaclient(config_entry.data[CONF_HOST])
     data = {SPA: spa, "tasks": [], "sync_time_task": None}
-    hass.data[DOMAIN][config_entry.entry_id] = data
+    hass.data.setdefault(DOMAIN, {})[config_entry.entry_id] = data
 
     try:
         if not await spa.validate_connection():
@@ -100,7 +69,6 @@ async def async_setup_entry(hass, config_entry):
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, async_stop)
     )
 
-    spa.print_variables()
     return True
 
 
@@ -155,18 +123,21 @@ async def update_listener(hass, config_entry):
 class SpaClientDevice(Entity):
     """Representation of a Spa Client device."""
 
+    # Entity names come from translations (entity.<platform>.<translation_key>.name),
+    # prefixed with the spa name given during setup
+    _attr_has_entity_name = True
+
     def __init__(self, spaclient, config_entry):
         """Initialize the Spa Client device."""
         self._device_name = config_entry.data[CONF_NAME]
         self._spaclient = spaclient
 
-    async def async_added_to_hass(self):
-        """Register state update callback."""
+    # The spa pushes its state: entities are updated when it changes, not polled
+    _attr_should_poll = False
 
-    @property
-    def should_poll(self) -> bool:
-        """Home Assistant will poll an entity when the should_poll property returns True."""
-        return True
+    async def async_added_to_hass(self):
+        """Update the entity each time the spa reports a change."""
+        self.async_on_remove(self._spaclient.add_listener(self.async_write_ha_state))
 
     @property
     def unique_id(self):
