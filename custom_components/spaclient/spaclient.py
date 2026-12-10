@@ -21,6 +21,11 @@ class spaclient:
         self.socket_s = None
         self._reader = None
         self.socket_host_ip = host_ip
+        self._connection_attempts = 0
+        self._connection_failures = 0
+        self._connection_losses = 0
+        self._outage_since = None
+        self._last_connection_error = None
 
         """ Status update variable """
         self.status_chunk_array = []
@@ -131,19 +136,31 @@ class spaclient:
     async def get_socket(self):
         if self.socket_s is not None:
             return True
+        self._connection_attempts += 1
         try:
             async with asyncio.timeout(IO_TIMEOUT):
                 self._reader, self.socket_s = await asyncio.open_connection(
                     self.socket_host_ip, 4257
                 )
         except (OSError, TimeoutError) as err:
-            _LOGGER.debug("Spa connection failed: %s", err)
+            self._connection_failures += 1
+            self._last_connection_error = type(err).__name__
+            if self._outage_since is None:
+                self._outage_since = monotonic()
+                _LOGGER.warning("Spa TCP connection failed: %s", err)
+            else:
+                _LOGGER.debug("Spa TCP retry failed: %s", err)
             self._disconnect()
             return False
         return True
 
     def _disconnect(self):
         """Close the transport without blocking the event loop."""
+        if self.socket_is_connected:
+            self._connection_losses += 1
+            if self._outage_since is None:
+                self._outage_since = monotonic()
+            _LOGGER.warning("Spa status connection lost")
         self._control_status_received = None
         self.socket_is_connected = False
         self.status_chunk_array = []
@@ -151,6 +168,20 @@ class spaclient:
             self.socket_s.close()
         self.socket_s = None
         self._reader = None
+
+    def get_connection_diagnostics(self):
+        """Read-only counters for the lifetime of this client instance."""
+        now = monotonic()
+        return {
+            "tcp_open": self.socket_s is not None,
+            "status_connected": self.socket_is_connected,
+            "attempts": self._connection_attempts,
+            "tcp_failures": self._connection_failures,
+            "status_losses": self._connection_losses,
+            "last_tcp_error_type": self._last_connection_error,
+            "outage_seconds": None if self._outage_since is None else max(0, now - self._outage_since),
+            "status_age_seconds": None if self._control_status_received is None else max(0, now - self._control_status_received),
+        }
 
     async def close(self):
         """Release the connection after its background tasks have stopped."""
@@ -271,6 +302,10 @@ class spaclient:
                 self.parse_status_update(chunk[3:])
                 self.status_chunk_array = chunk
                 self.socket_is_connected = True
+                if self._outage_since is not None:
+                    _LOGGER.info("Spa status restored after %.1f seconds",
+                                 monotonic() - self._outage_since)
+                    self._outage_since = None
                 self._control_status_sequence += 1
                 self._control_status_received = monotonic()
                 return True

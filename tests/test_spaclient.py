@@ -239,6 +239,36 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.spa.fault_log_loaded)
         self.assertFalse(keepalive.done())
 
+    async def test_connection_diagnostics_distinguish_tcp_and_status(self):
+        with patch.object(spa_module.asyncio, "open_connection",
+                          side_effect=OSError("unreachable")):
+            self.assertFalse(await self.spa.get_socket())
+        failed = self.spa.get_connection_diagnostics()
+        self.assertEqual(failed["attempts"], 1)
+        self.assertEqual(failed["tcp_failures"], 1)
+        self.assertFalse(failed["tcp_open"])
+        self.assertIsNotNone(failed["outage_seconds"])
+        _, writer = await self.connect()
+        pending = self.spa.get_connection_diagnostics()
+        self.assertTrue(pending["tcp_open"])
+        self.assertFalse(pending["status_connected"])
+        writer.write(status_frame())
+        await writer.drain()
+        await self.spa.read_msg()
+        ready = self.spa.get_connection_diagnostics()
+        self.assertTrue(ready["status_connected"])
+        self.assertIsNone(ready["outage_seconds"])
+        self.assertIsNotNone(ready["status_age_seconds"])
+        self.assertEqual(ready["attempts"], 2)
+        writer.close()
+        await writer.wait_closed()
+        await self.spa.read_msg()
+        lost = self.spa.get_connection_diagnostics()
+        self.assertEqual(lost["status_losses"], 1)
+        self.assertEqual(lost["tcp_failures"], 1)
+        self.assertIsNotNone(lost["outage_seconds"])
+        self.assertIsNone(lost["status_age_seconds"])
+
     async def test_fragmented_frame_waits_for_complete_payload(self):
         _, writer = await self.connect()
         read_task = self.task(self.spa.read_msg())
