@@ -781,6 +781,11 @@ class spaclient:
             "range_name": range_name,
             "pump1": pumps[payload[11] & 0x03],
             "pump2": pumps[(payload[11] >> 2) & 0x03],
+            # A fresh packet may explicitly report unknown water temperature.
+            "water": payload[2] / 2 if payload[2] != 255 and 40 <= payload[2] <= 84 else None,
+            # Only actual heater-on status is positive evidence. Waiting is
+            # not heating; reserved codes are unknown.
+            "heating": {0: False, 1: True, 2: False}.get((payload[10] & 0x30) >> 4),
         }
 
 

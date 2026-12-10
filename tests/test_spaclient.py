@@ -197,6 +197,29 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         await self.spa.close()
         self.assertIsNone(self.spa.get_control_status_snapshot())
 
+    async def test_physical_water_and_heater_are_packet_derived(self):
+        self.spa.additional_information_loaded = True
+        self.spa.add_info_high_range_min = 80
+        self.spa.add_info_high_range_max = 104
+        self.spa.information_loaded = self.spa.preferences_loaded = True
+        self.spa.configuration_loaded = self.spa.module_identification_loaded = True
+        _, writer = await self.connect()
+        payload = bytearray(24)
+        payload[2], payload[9], payload[10], payload[20] = 76, 1, 0x14, 77
+        for raw_water, flags, water, heating in (
+            (76, 0x14, 38., True), (77, 0x24, 38.5, False),
+            (255, 0x04, None, False), (90, 0x34, None, None),
+        ):
+            payload[2], payload[10] = raw_water, flags
+            writer.write(frame(b"\xff\xaf\x13", payload))
+            await writer.drain()
+            await self.spa.read_msg()
+            self.spa.current_temp = 66
+            self.spa.heating = 0
+            snapshot = self.spa.get_control_status_snapshot()
+            self.assertEqual(snapshot["water"], water)
+            self.assertIs(snapshot["heating"], heating)
+
     async def test_control_snapshot_rejects_bad_status_and_recovers(self):
         self.spa.additional_information_loaded = True
         self.spa.add_info_high_range_min = 80
