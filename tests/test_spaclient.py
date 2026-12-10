@@ -220,6 +220,33 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(snapshot["water"], water)
             self.assertIs(snapshot["heating"], heating)
 
+    async def test_native_mode_is_derived_from_packet_and_ready_in_rest_parses(self):
+        self.spa.additional_information_loaded = True
+        self.spa.add_info_high_range_min = 80
+        self.spa.add_info_high_range_max = 104
+        self.spa.information_loaded = self.spa.preferences_loaded = True
+        self.spa.configuration_loaded = self.spa.module_identification_loaded = True
+        _, writer = await self.connect()
+        payload = bytearray(24)
+        payload[2], payload[9], payload[10], payload[20] = 76, 1, 4, 77
+        for f0, f1, mode, operation, expected in (
+            (0,0,0,0,"ready"), (0,0,1,0,"rest"),
+            (0,0,3,0,"ready_in_rest"), (5,0,0,0,"hold"),
+            (0,0,0,0x40,"hold"), (0,0,0,1,"standby"),
+            (1,0,0,0,"priming"), (0,1,0,0,"priming"),
+            (0x17,0,0,0,"unknown"), (0,0,0,0x80,"unknown"),
+        ):
+            payload[0], payload[1], payload[5], payload[22] = f0, f1, mode, operation
+            writer.write(frame(b"\xff\xaf\x13", payload))
+            await writer.drain()
+            await self.spa.read_msg()
+            self.assertEqual(self.spa.get_control_status_snapshot()["native_mode"],expected)
+            if mode == 3:
+                self.assertEqual(self.spa.get_heat_mode(),"Ready in Rest")
+            self.spa.heat_mode="Ready"
+            self.spa.standby_mode=self.spa.hold_mode=0
+            self.assertEqual(self.spa.get_control_status_snapshot()["native_mode"],expected)
+
     async def test_control_snapshot_rejects_bad_status_and_recovers(self):
         self.spa.additional_information_loaded = True
         self.spa.add_info_high_range_min = 80
