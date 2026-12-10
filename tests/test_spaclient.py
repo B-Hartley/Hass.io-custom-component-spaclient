@@ -4,6 +4,7 @@ Run with a Python 3.11+ interpreter. No Home Assistant instance or spa is needed
 Optional SPACLIENT_SOURCE points to a copy of spaclient.py under test.
 """
 import asyncio
+from contextlib import suppress
 import importlib.util
 import logging
 import os
@@ -23,6 +24,13 @@ def load_spaclient():
     sys.modules["homeassistant.const"].UnitOfTemperature = types.SimpleNamespace(CELSIUS="C", FAHRENHEIT="F")
     sys.modules["homeassistant.util.unit_conversion"].TemperatureConverter = type("TemperatureConverter", (), {})
     sys.modules["spa_test_package.const"]._LOGGER = logging.getLogger("spaclient_transport_test")
+    version_spec = importlib.util.spec_from_file_location(
+        "spa_test_package.version",
+        Path(__file__).resolve().parents[1] / "custom_components/spaclient/version.py",
+    )
+    version_module = importlib.util.module_from_spec(version_spec)
+    sys.modules[version_spec.name] = version_module
+    version_spec.loader.exec_module(version_module)
     spec = importlib.util.spec_from_file_location("spa_test_package.spaclient", source)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -74,7 +82,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                 pass
             finally:
                 writer.close()
-                await writer.wait_closed()
+                with suppress(OSError):
+                    await writer.wait_closed()
                 self.peer_tasks.discard(task)
 
         self.server = await asyncio.start_server(accepted, "127.0.0.1", 0)
@@ -214,6 +223,7 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         await writer.drain()
         await self.spa.read_msg()
         self.assertIsNone(self.spa.get_control_status_snapshot())
+        self.assertFalse(self.spa.get_connection_diagnostics()["status_connected"])
         writer.write(packet)
         await writer.drain()
         await self.spa.read_msg()
@@ -225,28 +235,117 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_keepalive_missing_fault_log_does_not_disconnect(self):
-        reader, writer = await self.connect()
         self.spa.fault_log_loaded = False
         keepalive = self.task(self.spa.keep_alive_call())
+        background_reader = self.task(self.spa.read_all_msg())
+        reader, writer = await asyncio.wait_for(self.peers.get(), .5)
         request = frame(b"\x0a\xbf\x22", b"\x20\x00\x00")
         self.assertEqual(await asyncio.wait_for(reader.readexactly(len(request)), .5), request)
-        writer.write(status_frame())
-        await writer.drain()
-        await self.spa.read_msg()
-        await asyncio.sleep(.3)
+
+        async def status_only():
+            # This gateway starts publishing only after the read-only request
+            # and never sends a fault-log response. Exercise the normal reader
+            # for longer than the initialization response deadline.
+            while True:
+                writer.write(status_frame())
+                await writer.drain()
+                await asyncio.sleep(.03)
+
+        self.task(status_only())
+        await asyncio.sleep(spa_module.REQUEST_TIMEOUT + .15)
         self.assertIsNotNone(self.spa.socket_s)
         self.assertTrue(self.spa.socket_is_connected)
         self.assertFalse(self.spa.fault_log_loaded)
         self.assertFalse(keepalive.done())
+        self.assertFalse(background_reader.done())
+        self.assertGreaterEqual(self.spa._control_status_sequence, 3)
+
+    async def test_reconnect_probes_new_gateway_before_reader_timeout(self):
+        with patch.object(spa_module, "KEEPALIVE_INTERVAL", .2, create=True):
+            self.task(self.spa.keep_alive_call())
+            self.task(self.spa.read_all_msg())
+            request = frame(b"\x0a\xbf\x22", b"\x20\x00\x00")
+            for attempt in range(2):
+                reader, writer = await asyncio.wait_for(self.peers.get(), 1)
+                self.assertEqual(
+                    await asyncio.wait_for(reader.readexactly(len(request)), .5), request
+                )
+                first_sequence = self.spa._control_status_sequence
+                writer.write(status_frame())
+                await writer.drain()
+                async with asyncio.timeout(.3):
+                    while self.spa._control_status_sequence == first_sequence:
+                        await asyncio.sleep(.005)
+                self.assertTrue(self.spa.socket_is_connected)
+                self.assertEqual(self.spa.get_connection_diagnostics()["attempts"], attempt + 1)
+                if attempt == 0:
+                    writer.close()
+                    await writer.wait_closed()
+            self.assertEqual(self.spa.get_connection_diagnostics()["status_losses"], 1)
+            self.assertIsNone(self.spa.get_connection_diagnostics()["outage_seconds"])
+
+    async def test_validation_probes_gateway_waiting_for_first_request(self):
+        validation = self.task(self.spa.validate_connection())
+        reader, writer = await asyncio.wait_for(self.peers.get(), .5)
+        request = frame(b"\x0a\xbf\x22", b"\x20\x00\x00")
+        self.assertEqual(await asyncio.wait_for(reader.readexactly(len(request)), .5), request)
+        writer.write(status_frame())
+        await writer.drain()
+        self.assertTrue(await asyncio.wait_for(validation, .3))
+
+    async def test_old_keepalive_drain_failure_preserves_replacement(self):
+        await self.connect()
+        original_writer = self.spa.socket_s
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def delayed_failure():
+            started.set()
+            await release.wait()
+            raise OSError("old transport failed")
+
+        with patch.object(original_writer, "drain", delayed_failure):
+            keepalive = self.task(self.spa.keep_alive_call())
+            await asyncio.wait_for(started.wait(), .3)
+            self.spa._disconnect()
+            _, replacement_peer = await self.connect()
+            replacement = self.spa.socket_s
+            release.set()
+            await asyncio.sleep(.01)
+            self.assertIs(self.spa.socket_s, replacement)
+            self.assertFalse(replacement.is_closing())
+            self.assertFalse(keepalive.done())
+            replacement_peer.write(status_frame())
+            await replacement_peer.drain()
+            await self.spa.read_msg()
+            self.assertTrue(self.spa.socket_is_connected)
+            self.assertEqual(self.spa.get_connection_diagnostics()["status_losses"], 0)
+
+    async def test_keepalive_drain_timeout_closes_failed_transport(self):
+        await self.connect()
+        writer = self.spa.socket_s
+
+        async def blocked_drain():
+            await asyncio.Future()
+
+        with patch.object(writer, "drain", blocked_drain):
+            self.assertFalse(await asyncio.wait_for(self.spa._send_keepalive(), .4))
+        diagnostic = self.spa.get_connection_diagnostics()
+        self.assertFalse(diagnostic["tcp_open"])
+        self.assertEqual(diagnostic["last_disconnect_reason"], "write_timeout")
+        self.assertIsNotNone(diagnostic["outage_seconds"])
 
     async def test_connection_diagnostics_distinguish_tcp_and_status(self):
         with patch.object(spa_module.asyncio, "open_connection",
                           side_effect=OSError("unreachable")):
             self.assertFalse(await self.spa.get_socket())
         failed = self.spa.get_connection_diagnostics()
+        self.assertEqual(failed["client_version"], sys.modules["spa_test_package.version"].CLIENT_VERSION)
         self.assertEqual(failed["attempts"], 1)
         self.assertEqual(failed["tcp_failures"], 1)
         self.assertFalse(failed["tcp_open"])
+        self.assertEqual(failed["last_disconnect_reason"], "connect_error")
+        self.assertEqual(failed["last_tcp_error_type"], "OSError")
         self.assertIsNotNone(failed["outage_seconds"])
         _, writer = await self.connect()
         pending = self.spa.get_connection_diagnostics()
@@ -268,6 +367,53 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lost["tcp_failures"], 1)
         self.assertIsNotNone(lost["outage_seconds"])
         self.assertIsNone(lost["status_age_seconds"])
+        self.assertEqual(lost["last_disconnect_reason"], "read_eof")
+
+    async def test_missing_initial_status_is_an_outage(self):
+        await self.connect()
+        self.assertFalse(await self.spa.read_msg())
+        diagnostic = self.spa.get_connection_diagnostics()
+        self.assertFalse(diagnostic["tcp_open"])
+        self.assertFalse(diagnostic["status_connected"])
+        self.assertEqual(diagnostic["last_disconnect_reason"], "read_timeout")
+        self.assertIsNotNone(diagnostic["outage_seconds"])
+        self.assertEqual(diagnostic["status_losses"], 0)
+        self.assertEqual(diagnostic["tcp_failures"], 0)
+
+    async def test_intentional_close_and_reader_cancellation_are_not_outages(self):
+        for cancel_reader in (False, True):
+            with self.subTest(cancel_reader=cancel_reader):
+                _, writer = await self.connect()
+                writer.write(status_frame())
+                await writer.drain()
+                await self.spa.read_msg()
+                self.assertTrue(self.spa.socket_is_connected)
+                pending_read = self.task(self.spa.read_msg())
+                await asyncio.sleep(.01)
+                with self.assertNoLogs("spaclient_transport_test", level="WARNING"):
+                    if cancel_reader:
+                        pending_read.cancel()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await pending_read
+                    await self.spa.close()
+                    if not cancel_reader:
+                        await pending_read
+                diagnostic = self.spa.get_connection_diagnostics()
+                self.assertFalse(diagnostic["tcp_open"])
+                self.assertFalse(diagnostic["status_connected"])
+                self.assertEqual(diagnostic["status_losses"], 0)
+                self.assertIsNone(diagnostic["outage_seconds"])
+                self.assertIsNone(diagnostic["last_disconnect_reason"])
+
+    async def test_diagnostics_do_not_report_a_closing_writer_as_connected(self):
+        _, writer = await self.connect()
+        writer.write(status_frame())
+        await writer.drain()
+        await self.spa.read_msg()
+        self.spa.socket_s.close()
+        diagnostic = self.spa.get_connection_diagnostics()
+        self.assertFalse(diagnostic["tcp_open"])
+        self.assertFalse(diagnostic["status_connected"])
 
     async def test_fragmented_frame_waits_for_complete_payload(self):
         _, writer = await self.connect()
@@ -332,6 +478,9 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         connected = await asyncio.wait_for(self.spa.validate_connection(), 0.8)
         self.assertFalse(connected)
         self.assertIsNone(self.spa.socket_s)
+        diagnostic = self.spa.get_connection_diagnostics()
+        self.assertEqual(diagnostic["last_disconnect_reason"], "validation_timeout")
+        self.assertIsNotNone(diagnostic["outage_seconds"])
 
     async def test_request_deadline_survives_unrelated_status_frames(self):
         _, writer = await self.connect()
@@ -346,6 +495,10 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises((TimeoutError, ConnectionError)):
             await asyncio.wait_for(self.spa.send_information_request(), 0.8)
         self.assertFalse(self.spa.information_loaded)
+        diagnostic = self.spa.get_connection_diagnostics()
+        self.assertEqual(diagnostic["last_disconnect_reason"], "request_timeout")
+        self.assertIsNotNone(diagnostic["outage_seconds"])
+        self.assertEqual(diagnostic["status_losses"], 1)
 
     async def test_eof_disconnects_and_identical_status_reconnects(self):
         _, writer = await self.connect()
@@ -419,12 +572,35 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancelling_validation_closes_connection(self):
         validation = self.task(self.spa.validate_connection())
         reader, _ = await asyncio.wait_for(self.peers.get(), 0.5)
+        request = frame(b"\x0a\xbf\x22", b"\x20\x00\x00")
+        self.assertEqual(await reader.readexactly(len(request)), request)
         await asyncio.sleep(0.01)
         validation.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await validation
         self.assertIsNone(self.spa.socket_s)
         self.assertEqual(await asyncio.wait_for(reader.read(), 0.5), b"")
+
+    async def test_cancelling_validation_during_probe_closes_connection(self):
+        reader, _ = await self.connect()
+        writer = self.spa.socket_s
+        started = asyncio.Event()
+
+        async def blocked_drain():
+            started.set()
+            await asyncio.Future()
+
+        with patch.object(writer, "drain", blocked_drain):
+            validation = self.task(self.spa.validate_connection())
+            await asyncio.wait_for(started.wait(), .3)
+            validation.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await validation
+        self.assertIsNone(self.spa.socket_s)
+        self.assertEqual(self.spa.get_connection_diagnostics()["status_losses"], 0)
+        self.assertIsNone(self.spa.get_connection_diagnostics()["outage_seconds"])
+        request = frame(b"\x0a\xbf\x22", b"\x20\x00\x00")
+        self.assertEqual(await asyncio.wait_for(reader.read(), .3), request)
 
     async def test_close_unblocks_pending_reader_and_is_idempotent(self):
         reader, _ = await self.connect()

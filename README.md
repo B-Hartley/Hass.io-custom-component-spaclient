@@ -10,6 +10,14 @@
 
 </span>
 
+## Development fork preview
+
+The `feature/physical-status-snapshot` branch of this fork contains the **3.4.1.dev1** development build for physical packet observation and connection diagnosis. It includes immediate read-only requests after connecting, status-independent keepalives, integration-local brand assets, and the optional [connection diagnostics](docs/connection-diagnostics.md) used by Hot Tub Manager.
+
+This is a development build of the upstream integration credited below. The upstream `v3.4` release label does not identify this code. Use the intended branch/revision when updating, restart Home Assistant, and verify the running `client_version` through Download diagnostics or the Hot Tub Manager card. If your installer only offers upstream releases, manually copy this branch's complete `custom_components/spaclient` directory, including `version.py` and `brand`, using the manual installation procedure below. Keep one configured Spa Client integration for each spa.
+
+The connection changes have loopback transport regression coverage. They do not establish the cause of a particular gateway's network outages and do not commission Hot Tub Manager to control it. Existing native filtration and entity command APIs remain in place.
+
 Since the event where my spa emptied when it was -30°C outside and it took me a while to find out (luckily, more fear than harm!)... I tried to find a solution to better supervise my spa! Initially, I wanted to replicate my iPhone's **Coast Spas** App in Home Assistant so that I could create notifications, track, control and automate/script some stuff. I was also looking to replicate my home automation in the **Home** App to simplify my family's access to all my different platforms. Home Assistant was the perfect fit for that!
 
 **Spa Client** is inspired by several similar projects and the work of many people. With version 2.0 and later, several elements have been improved in order to represent the App **Coast Spas** as faithfully as possible. During installation, all the components are created according to the configuration of your spa!
