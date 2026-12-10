@@ -12,7 +12,7 @@
 
 ## Development fork preview
 
-The `feature/physical-status-snapshot` branch of this fork contains the **3.4.1.dev1** development build for physical packet observation and connection diagnosis. It includes immediate read-only requests after connecting, status-independent keepalives, integration-local brand assets, and the optional [connection diagnostics](docs/connection-diagnostics.md) used by Hot Tub Manager.
+The `feature/physical-status-snapshot` branch of this fork contains the **3.4.1.dev2** development build for physical packet observation and connection diagnosis. It includes immediate read-only requests after connecting, status-independent keepalives, integration-local brand assets, packet-derived water/heater/native-mode evidence, and the optional [connection diagnostics](docs/connection-diagnostics.md) used by Hot Tub Manager.
 
 This is a development build of the upstream integration credited below. The upstream `v3.4` release label does not identify this code. Use the intended branch/revision when updating, restart Home Assistant, and verify the running `client_version` through Download diagnostics or the Hot Tub Manager card. If your installer only offers upstream releases, manually copy this branch's complete `custom_components/spaclient` directory, including `version.py` and `brand`, using the manual installation procedure below. Keep one configured Spa Client integration for each spa.
 

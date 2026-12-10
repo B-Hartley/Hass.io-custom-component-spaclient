@@ -714,7 +714,11 @@ class spaclient:
         self.current_temp = byte_array[2] if (byte_array[2] != 255) else None
         self.hour = byte_array[3]
         self.minute = byte_array[4]
-        self.heat_mode = ("Ready", "Rest", "Ready in Rest")[byte_array[5]]
+        # The documented Ready-in-Rest code is 3, not tuple index 2.
+        modes = {0: "Ready", 1: "Rest", 3: "Ready in Rest"}
+        if byte_array[5] not in modes:
+            raise ValueError("Unknown heat mode")
+        self.heat_mode = modes[byte_array[5]]
         self.hold_mode_remain_time = byte_array[7] if self.hold_mode else 0
         self.temp_scale = "Fahrenheit" if (byte_array[9] & 0x01 == 0) else "Celsius"
         self.time_scale = "12 Hr" if (byte_array[9] & 0x02 == 0) else "24 Hr"
@@ -770,6 +774,17 @@ class spaclient:
         if not minimum <= target <= maximum:
             return None
         pumps = ("Off", "Low", "High", None)
+        # Never infer normal operation from a cached optimistic switch value.
+        if payload[0] == 0x05 or payload[22] == 0x40:
+            native_mode = "hold"
+        elif payload[22] & 0x01:
+            native_mode = "standby"
+        elif payload[0] == 0x01 or payload[1] == 0x01:
+            native_mode = "priming"
+        elif payload[0] != 0 or payload[22] != 0:
+            native_mode = "unknown"
+        else:
+            native_mode = {0: "ready", 1: "rest", 3: "ready_in_rest"}.get(payload[5], "unknown")
         return {
             "sequence": self._control_status_sequence,
             "received": self._control_status_received,
@@ -786,6 +801,7 @@ class spaclient:
             # Only actual heater-on status is positive evidence. Waiting is
             # not heating; reserved codes are unknown.
             "heating": {0: False, 1: True, 2: False}.get((payload[10] & 0x30) >> 4),
+            "native_mode": native_mode,
         }
 
 

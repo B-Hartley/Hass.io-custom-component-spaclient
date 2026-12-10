@@ -1,4 +1,4 @@
-# Connection diagnostics: 3.4.1.dev1
+# Connection diagnostics: 3.4.1.dev2
 
 This development build exposes `get_connection_diagnostics()` and the Home Assistant config-entry Download diagnostics hook. Both read local counters without contacting the spa. Hot Tub Manager dev.24 also displays an allowlisted subset in its planner card.
 
@@ -32,3 +32,5 @@ Read, write and initialization deadlines remain bounded. Errors from an old read
 The standalone Python tests use loopback TCP, independently encoded frames and narrow Home Assistant stand-ins. They cover a gateway that waits for the first request, a reconnect, continuous status without fault-log replies, partial frames, expired requests, cancellation, stale transports, packet freshness and diagnostics privacy. They do not replace testing the complete installed Home Assistant runtime or measuring long gateway outages during normal operation.
 
 For HACS repository validation, leave the validator enabled. A repository with Issues disabled fails its `issues` check even if topics, license, brand assets and the integration manifest pass. Enable Issues in the fork's repository settings to resolve that metadata check.
+
+Dev.2 also adds packet-derived thermal and native-mode evidence. The connection counter contract is unchanged; the runtime version distinguishes the new measurements from dev.1.
