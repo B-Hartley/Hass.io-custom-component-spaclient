@@ -224,6 +224,21 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.spa.get_control_status_snapshot())
 
 
+    async def test_keepalive_missing_fault_log_does_not_disconnect(self):
+        reader, writer = await self.connect()
+        self.spa.fault_log_loaded = False
+        keepalive = self.task(self.spa.keep_alive_call())
+        request = frame(b"\x0a\xbf\x22", b"\x20\x00\x00")
+        self.assertEqual(await asyncio.wait_for(reader.readexactly(len(request)), .5), request)
+        writer.write(status_frame())
+        await writer.drain()
+        await self.spa.read_msg()
+        await asyncio.sleep(.3)
+        self.assertIsNotNone(self.spa.socket_s)
+        self.assertTrue(self.spa.socket_is_connected)
+        self.assertFalse(self.spa.fault_log_loaded)
+        self.assertFalse(keepalive.done())
+
     async def test_fragmented_frame_waits_for_complete_payload(self):
         _, writer = await self.connect()
         read_task = self.task(self.spa.read_msg())

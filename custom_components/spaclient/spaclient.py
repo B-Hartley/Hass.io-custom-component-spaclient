@@ -177,13 +177,19 @@ class spaclient:
 
     async def keep_alive_call(self):
         while True:
+            # Do not make fault-log responses a condition of TCP availability.
+            # The reader independently checks framing and disconnects on EOF.
             if self.socket_s is None:
                 await self.get_socket()
             else:
+                writer = self.socket_s
                 try:
-                    await self.send_fault_log_request()
-                except (ConnectionError, TimeoutError):
-                    self._disconnect()
+                    self.send_message(b'\x0a\xbf\x22', b'\x20\x00\x00')
+                    async with asyncio.timeout(IO_TIMEOUT):
+                        await writer.drain()
+                except (OSError, TimeoutError):
+                    if self.socket_s is writer:
+                        self._disconnect()
             await asyncio.sleep(30)
 
     def compute_checksum(self, length, payload):
