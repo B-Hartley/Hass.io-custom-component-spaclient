@@ -830,6 +830,7 @@ class spaclient:
             # not heating; reserved codes are unknown.
             "heating": {0: False, 1: True, 2: False}.get((payload[10] & 0x30) >> 4),
             "native_mode": native_mode,
+            "circulation": bool(payload[13] & 0x02),
         }
 
 

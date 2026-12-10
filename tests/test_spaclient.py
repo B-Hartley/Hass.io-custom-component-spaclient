@@ -220,6 +220,28 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(snapshot["water"], water)
             self.assertIs(snapshot["heating"], heating)
 
+    async def test_circulation_is_from_accepted_packet_not_cached_mutation(self):
+        self.spa.additional_information_loaded = True
+        self.spa.add_info_high_range_min = 80
+        self.spa.add_info_high_range_max = 104
+        self.spa.information_loaded = self.spa.preferences_loaded = True
+        self.spa.configuration_loaded = self.spa.module_identification_loaded = True
+        _, writer = await self.connect()
+        payload = bytearray(24)
+        payload[2], payload[9], payload[10], payload[20] = 76, 1, 4, 77
+        for raw, expected in ((0, False), (2, True), (4, False), (6, True)):
+            payload[13] = raw
+            packet = frame(b"\xff\xaf\x13", payload)
+            writer.write(packet)
+            await writer.drain()
+            await self.spa.read_msg()
+            self.spa.circ_pump = not expected
+            self.assertIs(self.spa.get_control_status_snapshot()["circulation"], expected)
+            writer.write(packet)
+            await writer.drain()
+            await self.spa.read_msg()
+            self.assertIs(self.spa.get_control_status_snapshot()["circulation"], expected)
+
     async def test_native_mode_is_derived_from_packet_and_ready_in_rest_parses(self):
         self.spa.additional_information_loaded = True
         self.spa.add_info_high_range_min = 80
