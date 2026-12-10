@@ -18,6 +18,12 @@ Since the event where my spa emptied when it was -30°C outside and it took me a
 
 This branch reconciles upstream v3.6 (push entities, native temperature API and protocol fixes) with physical-status snapshots and bounded, status-independent reconnect diagnostics. Version `3.6.1.dev1` identifies the fork; upstream v3.6 does not provide its physical-evidence contract. Use this repository and the verified revision, not an upstream HACS upgrade. Keep existing automations and native filtration in place until commissioning. The diagnostics endpoint exports allowlisted connection fields, not raw frames or identifiers.
 
+### Verified installation package
+
+Use the **Verified fork installation package** GitHub Actions workflow on the `feature/physical-status-snapshot` branch. Download its `spaclient-verified-fork` artifact and extract the inner versioned ZIP into the Home Assistant configuration directory, replacing `custom_components/spaclient` after making a backup. Restart HA and verify the loaded runtime version in integration diagnostics. The package is built only after regression tests pass; packaging checks the fork identity, runtime version, required files and physical status methods. The default `master` branch tracks upstream and is not the installation source for this development fork.
+
+The HACS default entry points at upstream and must not be used to update the physical-evidence fork. A successful manual package build does not certify HACS publishing or physical commissioning.
+
 ## What you need
 
 - A Hot Tub Equipped with a Balboa BP System
