@@ -22,6 +22,9 @@ class spaclient:
         self._reader = None
         self.socket_host_ip = host_ip
 
+        """ Callbacks run when the spa reports a change or the connection drops """
+        self._listeners = set()
+
         """ Status update variable """
         self.status_chunk_array = []
         self._control_status_sequence = 0
@@ -68,12 +71,12 @@ class spaclient:
         self.information_loaded = False
 
         """ Configuration variables """
-        self.cfg_pump_array = [0, 0, 0, 0, 0, 0] #To switch to development mode, replace the 0 with 1
-        self.cfg_light_array = [0, 0]            #To switch to development mode, replace the 0 with 1
-        self.cfg_circ_pump_array = [0]           #To switch to development mode, replace the 0 with 1
-        self.cfg_blower_array = [0]              #To switch to development mode, replace the 0 with 1
-        self.cfg_mister_array = [0]              #To switch to development mode, replace the 0 with 1
-        self.cfg_aux_array = [0, 0]              #To switch to development mode, replace the 0 with 1
+        self.cfg_pump_array = [0, 0, 0, 0, 0, 0]
+        self.cfg_light_array = [0, 0]
+        self.cfg_circ_pump_array = [0]
+        self.cfg_blower_array = [0]
+        self.cfg_mister_array = [0]
+        self.cfg_aux_array = [0, 0]
         self.configuration_loaded = False
 
         """ Module identification variables """
@@ -142,15 +145,31 @@ class spaclient:
             return False
         return True
 
+    def add_listener(self, listener):
+        """Call listener() on every change; return a function that removes it."""
+        self._listeners.add(listener)
+        return lambda: self._listeners.discard(listener)
+
+    def _notify(self):
+        """Tell the entities that the spa's state or availability changed."""
+        for listener in list(self._listeners):
+            try:
+                listener()
+            except Exception:  # A failing entity must not stop the reader
+                _LOGGER.exception("Error while updating a Spa Client entity")
+
     def _disconnect(self):
         """Close the transport without blocking the event loop."""
         self._control_status_received = None
+        was_connected = self.socket_is_connected
         self.socket_is_connected = False
         self.status_chunk_array = []
         if self.socket_s is not None:
             self.socket_s.close()
         self.socket_s = None
         self._reader = None
+        if was_connected:
+            self._notify()
 
     async def close(self):
         """Release the connection after its background tasks have stopped."""
@@ -177,13 +196,15 @@ class spaclient:
 
     async def keep_alive_call(self):
         while True:
-            if self.socket_s is None:
-                await self.get_socket()
-            else:
-                try:
+            try:
+                if self.socket_s is None:
+                    await self.get_socket()
+                else:
                     await self.send_fault_log_request()
-                except (ConnectionError, TimeoutError):
-                    self._disconnect()
+            except (OSError, TimeoutError):
+                self._disconnect()
+            except Exception:  # Never stop reconnecting: log and try again later
+                _LOGGER.exception("Unexpected error in the spa keep-alive")
             await asyncio.sleep(30)
 
     def compute_checksum(self, length, payload):
@@ -242,10 +263,10 @@ class spaclient:
 
     def _process_message(self, chunk):
 
-        # read_msg has validated framing and CRC. A repeated status frame is
-        # still a physical heartbeat even when no entity value has changed.
+        # Frames reach here only after framing and CRC validation. Identical
+        # physical status packets refresh control metadata without notifying HA.
         if chunk[:3] == b'\xff\xaf\x13':
-            if len(chunk) < 28:  # type + 23 status bytes + CRC + terminator
+            if len(chunk) < 28:  # type + 23 payload bytes + CRC + terminator
                 self._control_status_received = None
                 self.status_chunk_array = []
                 return True
@@ -258,8 +279,7 @@ class spaclient:
         if chunk != self.status_chunk_array:
             if chunk[0:3] == b'\xff\xaf\x13' and ((self.information_loaded and self.additional_information_loaded and self.preferences_loaded and self.configuration_loaded and self.module_identification_loaded) or (self.socket_is_connected == False)):
                 #_LOGGER.info("Status update = %s", chunk[3:]) #Validation point
-                # A failed parse may mutate cached fields before raising.
-                # Do not permit those fields to be treated as a fresh snapshot.
+                # Invalidate before parsing: a malformed packet may partially mutate fields.
                 self._control_status_received = None
                 self.status_chunk_array = []
                 self.parse_status_update(chunk[3:])
@@ -267,46 +287,55 @@ class spaclient:
                 self.socket_is_connected = True
                 self._control_status_sequence += 1
                 self._control_status_received = monotonic()
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x23':
                 #_LOGGER.info("Filter cycles response = %s", chunk[3:]) #Validation point
                 self.parse_filter_cycles_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x24' and self.information_loaded != True:
                 #_LOGGER.info("Information response = %s", chunk[3:]) #Validation point
                 self.parse_information_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x25' and self.additional_information_loaded != True:
                 #_LOGGER.info("Additional information response = %s", chunk[3:]) #Validation point
                 self.parse_additional_information_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x26' and self.preferences_loaded != True:
                 #_LOGGER.info("Preferences response = %s", chunk[3:]) #Validation point
                 self.parse_preferences_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x28':
                 #_LOGGER.info("Fault log response = %s", chunk[3:]) #Validation point
                 self.parse_fault_log_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x2b':
                 #_LOGGER.info("GFCI test response = %s", chunk[3:]) #Validation point
                 self.parse_gfci_test_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x2e' and self.configuration_loaded != True:
                 #_LOGGER.info("Configuration response = %s", chunk[3:]) #Validation point
                 self.parse_configuration_response(chunk[3:])
+                self._notify()
                 return True
 
             if chunk[0:3] == b'\x0a\xbf\x94' and self.module_identification_loaded != True:
                 #_LOGGER.info("Module identification response = %s", chunk[3:]) #Validation point
                 self.parse_module_identification_response(chunk[3:])
+                self._notify()
                 return True
 
         return True
@@ -314,7 +343,10 @@ class spaclient:
     async def read_all_msg(self):
         while True:
             if self.socket_s is not None:
-                await self.read_msg()
+                try:
+                    await self.read_msg()
+                except Exception:  # Never stop reading: log and go on with the next frame
+                    _LOGGER.exception("Unexpected error while reading the spa")
             await asyncio.sleep(.1)
 
 
@@ -590,7 +622,7 @@ class spaclient:
         CT: Current Temperature (divide by two if in Celsius; 0xFF if unknown)
         HH: Hour (always 0-23, even in 12 hour mode; flag is used to control display)
         MM: Minute (0-59)
-        F2: 0x03 = Heating Mode (0 = Ready, 1 = Rest, 3 = Ready in rest)
+        F2: 0x03 = Heating Mode (0 = Ready, 1 = Rest, 2 = Ready in rest; 3 is also reported as Ready in rest)
         06: Reminder Type (0x00 = None, 0x04 = Clean filter, 0x0A = Check the pH, 0x09 = Check the sanitizer, 0x1E = Fault?)
         TA: Sensor A Temperature / Hold Timer (Minutes if Hold Mode else Temperature (scaled by Temperature Scale) if A/B Temps else 0x00)
         TB: Sensor B Temperature (0x00 if A/B Temps if OFF else Temperature (scaled by Temperature Scale))
@@ -604,11 +636,11 @@ class spaclient:
                          0x30 for pump 3 (or, shift 4 bits right, and then mask to 0x03)
                          0xC0 for pump 4 (or, shift 6 bits right, and then mask to 0x03)
         P2: Pump status: 0x03 for pump 5
-                         0xC0 for pump 6 (or, shift 6 bits right, and then mask to 0x03)
+                         0x0C for pump 6 (or, shift 2 bits right, and then mask to 0x03)
         F5: 0x02 = Circulation pump (0 = OFF, 1 = ON)
             0x0C = Blower (0 = OFF, 3 = ON)
         LF: Light 1: 0x03 == 0x03 for ON
-            Light 2: 0xC0 == 0x03 for ON (or, shift 6 bits right, and then mask to 0x03)
+            Light 2: 0x0C == 0x03 for ON (or, shift 2 bits right, and then mask to 0x03)
         F6: 0x01 = Mister
             0x08 = Aux1
             0x10 = Aux2
@@ -633,7 +665,7 @@ class spaclient:
         self.current_temp = byte_array[2] if (byte_array[2] != 255) else None
         self.hour = byte_array[3]
         self.minute = byte_array[4]
-        self.heat_mode = ("Ready", "Rest", "Ready in Rest")[byte_array[5]]
+        self.heat_mode = ("Ready", "Rest", "Ready in Rest", "Ready in Rest")[byte_array[5] & 0x03]
         self.hold_mode_remain_time = byte_array[7] if self.hold_mode else 0
         self.temp_scale = "Fahrenheit" if (byte_array[9] & 0x01 == 0) else "Celsius"
         self.time_scale = "12 Hr" if (byte_array[9] & 0x02 == 0) else "24 Hr"
@@ -645,14 +677,14 @@ class spaclient:
         self.pump3 = ("Off", "Low", "High")[byte_array[11] >> 4 & 0x03]
         self.pump4 = ("Off", "Low", "High")[byte_array[11] >> 6 & 0x03]
         self.pump5 = ("Off", "Low", "High")[byte_array[12] & 0x03]
-        self.pump6 = ("Off", "Low", "High")[byte_array[12] >> 6 & 0x03]
+        self.pump6 = ("Off", "Low", "High")[byte_array[12] >> 2 & 0x03]
         self.circ_pump = byte_array[13] & 0x02
         self.blower =  "Off" if (byte_array[13] & 0x0c) >> 2 == 0 else "On"
         self.light1 = byte_array[14] & 0x03 == 0x03
-        self.light2 = byte_array[14] >> 6 & 0x03 == 0x03
+        self.light2 = byte_array[14] >> 2 & 0x03 == 0x03
         self.mister = "Off" if (byte_array[15] & 0x01) == 0 else "On"
-        self.aux1 = byte_array[15] & 0x08
-        self.aux2 = byte_array[15] & 0x10
+        self.aux1 = "Off" if (byte_array[15] & 0x08) == 0 else "On"
+        self.aux2 = "Off" if (byte_array[15] & 0x10) == 0 else "On"
         self.set_temp = byte_array[20]
         self.standby_mode = 1 if (byte_array[22] & 0x01) == 1 else 0
 
@@ -748,14 +780,10 @@ class spaclient:
             return self.filter_2_begins_minute
 
     def get_filter_ends(self, filter_num):
-        if filter_num == 1:
-            if self.filter_1_begins_hour + self.filter_1_runs_hour >= 24:
-                return "%02d:%02d" % (self.filter_1_begins_hour + self.filter_1_runs_hour - 24, self.filter_1_begins_minute + self.filter_1_runs_minute)
-            return "%02d:%02d" % (self.filter_1_begins_hour + self.filter_1_runs_hour, self.filter_1_begins_minute + self.filter_1_runs_minute)
-        else:
-            if self.filter_2_begins_hour + self.filter_2_runs_hour >= 24:
-                return "%02d:%02d" % (self.filter_2_begins_hour + self.filter_2_runs_hour - 24, self.filter_2_begins_minute + self.filter_2_runs_minute)
-            return "%02d:%02d" % (self.filter_2_begins_hour + self.filter_2_runs_hour, self.filter_2_begins_minute + self.filter_2_runs_minute)
+        begins = self.get_filter_begins_hour(filter_num) * 60 + self.get_filter_begins_minute(filter_num)
+        runs = self.get_filter_runs_hour(filter_num) * 60 + self.get_filter_runs_minute(filter_num)
+        # Carry the minutes into the hours, and wrap past midnight
+        return "%02d:%02d" % divmod((begins + runs) % 1440, 60)
 
     def get_filter_mode(self, filter_num):
         if filter_num == 1:
@@ -946,10 +974,12 @@ class spaclient:
         try:
             # StreamWriter buffers the complete frame; it never waits for network I/O.
             self.socket_s.write(message)
-            return True
         except OSError:
             self._disconnect()
             raise
+        # The setters update their state right after sending: show it once they return
+        asyncio.get_running_loop().call_soon(self._notify)
+        return True
 
     async def send_module_identification_request(self):
         await self._request(b'\x0a\xbf\x04', b'', "module_identification_loaded")
@@ -980,12 +1010,6 @@ class spaclient:
             return
         self.send_toggle_message(0x0c)
         self.blower = value
-
-    def set_clear_notification(self, value):
-        if self.clear_notification == value:
-            return
-        self.send_toggle_message(0x03)
-        self.clear_notification = value
 
     async def set_current_time(self):
         now = dt_util.utcnow()
@@ -1020,7 +1044,10 @@ class spaclient:
     def set_heat_mode(self, value):
         if self.heat_mode == value:
             return
-        self.send_toggle_message(0x51)
+        # Ready in Rest -> Rest takes one toggle, Ready in Rest -> Ready takes two
+        toggles = 2 if self.heat_mode == "Ready in Rest" and value == "Ready" else 1
+        for _ in range(toggles):
+            self.send_toggle_message(0x51)
         self.heat_mode = value
 
     def set_hold_mode(self, value):
@@ -1048,12 +1075,6 @@ class spaclient:
             return
         self.send_toggle_message(0x0e)
         self.mister = value
-
-    def set_normal_operation(self, value):
-        if self.normal_operation == value:
-            return
-        self.send_toggle_message(0x01)
-        self.normal_operation = value
 
     def set_pump(self, pump_num, value):
         pump_val = self.pump1
@@ -1089,8 +1110,11 @@ class spaclient:
         if pump_num == 6:
             self.pump6 = value
 
-    def set_standby_mode(self):
+    def set_standby_mode(self, value):
+        if self.standby_mode == value:
+            return
         self.send_toggle_message(0x1d)
+        self.standby_mode = value
 
     def set_temp_range(self, value):
         if self.temp_range == value:
@@ -1103,143 +1127,3 @@ class spaclient:
 
     def set_temperature_scale(self, temperature_scale): #Not use yet!
         self.send_message(b'\x0a\xbf\x27', bytes([]) + bytes([]))
-
-
-    def print_variables(self):
-        _LOGGER.info("")
-        _LOGGER.info("======================")
-        _LOGGER.info("<< socket variables >>")
-        _LOGGER.info("======================")
-        _LOGGER.info("self.socket_is_connected = %s", self.socket_is_connected)
-        _LOGGER.info("self.socket_l = %s", self.socket_l)
-        _LOGGER.info("self.socket_s = %s", self.socket_s)
-        _LOGGER.info("self.socket_host_ip = %s", self.socket_host_ip)
-
-        _LOGGER.info("")
-        _LOGGER.info("=============================")
-        _LOGGER.info("<< Status update variables >>")
-        _LOGGER.info("=============================")
-        _LOGGER.info("self.hold_mode= %s", self.hold_mode)
-        _LOGGER.info("self.priming = %s", self.priming)
-        _LOGGER.info("self.current_temp = %s", self.current_temp)
-        _LOGGER.info("self.hour = %s", self.hour)
-        _LOGGER.info("self.minute = %s", self.minute)
-        _LOGGER.info("self.heat_mode = %s", self.heat_mode)
-        _LOGGER.info("self.hold_mode_remain_time = %s", self.hold_mode_remain_time)
-        _LOGGER.info("self.temp_scale = %s", self.temp_scale)
-        _LOGGER.info("self.filter_mode = %s", self.filter_mode)
-        _LOGGER.info("self.time_scale = %s", self.time_scale)
-        _LOGGER.info("self.heating = %s", self.heating)
-        _LOGGER.info("self.temp_range = %s", self.temp_range)
-        _LOGGER.info("self.pump1 = %s", self.pump1)
-        _LOGGER.info("self.pump2 = %s", self.pump2)
-        _LOGGER.info("self.pump3 = %s", self.pump3)
-        _LOGGER.info("self.pump4 = %s", self.pump4)
-        _LOGGER.info("self.pump5 = %s", self.pump5)
-        _LOGGER.info("self.pump6 = %s", self.pump6)
-        _LOGGER.info("self.circ_pump = %s", self.circ_pump)
-        _LOGGER.info("self.blower = %s", self.blower)
-        _LOGGER.info("self.light1 = %s", self.light1)
-        _LOGGER.info("self.light2 = %s", self.light2)
-        _LOGGER.info("self.mister = %s", self.mister)
-        _LOGGER.info("self.aux1 = %s", self.aux1)
-        _LOGGER.info("self.aux2 = %s", self.aux2)
-        _LOGGER.info("self.set_temp = %s", self.set_temp)
-        _LOGGER.info("self.standby_mode = %s", self.standby_mode)
-
-        _LOGGER.info("")
-        _LOGGER.info("===========================")
-        _LOGGER.info("<< Information variables >>")
-        _LOGGER.info("===========================")
-        _LOGGER.info("self.information_loaded = %s", self.information_loaded)
-        _LOGGER.info("self.info_model_name = %s", self.info_model_name)
-        _LOGGER.info("self.info_cfg_sig = %s", self.info_cfg_sig)
-        _LOGGER.info("self.info_sw_vers = %s", self.info_sw_vers)
-        _LOGGER.info("self.info_setup = %s", self.info_setup)
-        _LOGGER.info("self.info_ssid = %s", self.info_ssid)
-        _LOGGER.info("self.info_heater_voltage = %s", self.info_heater_voltage)
-        _LOGGER.info("self.info_heater_type = %s", self.info_heater_type)
-        _LOGGER.info("self.info_dip_switch = %s", self.info_dip_switch)
-
-        _LOGGER.info("")
-        _LOGGER.info("=============================")
-        _LOGGER.info("<< Configuration variables >>")
-        _LOGGER.info("=============================")
-        _LOGGER.info("self.configuration_loaded = %s", self.configuration_loaded)
-        _LOGGER.info("self.cfg_pump_array = %s", self.cfg_pump_array)
-        _LOGGER.info("self.cfg_light_array = %s", self.cfg_light_array)
-        _LOGGER.info("self.cfg_circ_pump_array = %s", self.cfg_circ_pump_array)
-        _LOGGER.info("self.cfg_blower_array = %s", self.cfg_blower_array)
-        _LOGGER.info("self.cfg_mister_array = %s", self.cfg_mister_array)
-        _LOGGER.info("self.cfg_aux_array = %s", self.cfg_aux_array)
-
-        _LOGGER.info("")
-        _LOGGER.info("=====================================")
-        _LOGGER.info("<< Module identification variables >>")
-        _LOGGER.info("=====================================")
-        _LOGGER.info("self.module_identification_loaded = %s", self.module_identification_loaded)
-        _LOGGER.info("self.id_macaddr = %s", self.id_macaddr)
-        _LOGGER.info("self.id_mac_oui = %s", self.id_mac_oui)
-        _LOGGER.info("self.id_mac_nic = %s", self.id_mac_nic)
-
-        _LOGGER.info("")
-        _LOGGER.info("=============================")
-        _LOGGER.info("<< Filter cycles variables >>")
-        _LOGGER.info("=============================")
-        _LOGGER.info("self.filter_cycles_loaded = %s", self.filter_cycles_loaded)
-        _LOGGER.info("self.filter_1_begins_hour = %s", self.filter_1_begins_hour)
-        _LOGGER.info("self.filter_1_begins_minute = %s", self.filter_1_begins_minute)
-        _LOGGER.info("self.filter_1_runs_hour = %s", self.filter_1_runs_hour)
-        _LOGGER.info("self.filter_1_runs_minute = %s", self.filter_1_runs_minute)
-        _LOGGER.info("self.filter_2_enabled = %s", self.filter_2_enabled)
-        _LOGGER.info("self.filter_2_begins_hour = %s", self.filter_2_begins_hour)
-        _LOGGER.info("self.filter_2_begins_minute = %s", self.filter_2_begins_minute)
-        _LOGGER.info("self.filter_2_runs_hour = %s", self.filter_2_runs_hour)
-        _LOGGER.info("self.filter_2_runs_minute = %s", self.filter_2_runs_minute)
-
-        _LOGGER.info("")
-        _LOGGER.info("======================================")
-        _LOGGER.info("<< Additional information variables >>")
-        _LOGGER.info("======================================")
-        _LOGGER.info("self.additional_information_loaded = %s", self.additional_information_loaded)
-        _LOGGER.info("self.add_info_low_range_min = %s", self.add_info_low_range_min)
-        _LOGGER.info("self.add_info_low_range_max = %s", self.add_info_low_range_max)
-        _LOGGER.info("self.add_info_high_range_min = %s", self.add_info_high_range_min)
-        _LOGGER.info("self.add_info_high_range_max = %s", self.add_info_high_range_max)
-        _LOGGER.info("self.add_info_nb_of_pumps = %s", self.add_info_nb_of_pumps)
-
-        _LOGGER.info("")
-        _LOGGER.info("===========================")
-        _LOGGER.info("<< Preferences variables >>")
-        _LOGGER.info("===========================")
-        _LOGGER.info("self.preferences_loaded = %s", self.preferences_loaded)
-        _LOGGER.info("self.pref_reminder = %s", self.pref_reminder)
-        _LOGGER.info("self.pref_temp_scale = %s", self.pref_temp_scale)
-        _LOGGER.info("self.pref_clock_mode = %s", self.pref_clock_mode)
-        _LOGGER.info("self.pref_clean_up_cycle = %s", self.pref_clean_up_cycle)
-        _LOGGER.info("self.pref_dolphin_address = %s", self.pref_dolphin_address)
-        _LOGGER.info("self.pref_m8_ai = %s", self.pref_m8_ai)
-
-        _LOGGER.info("")
-        _LOGGER.info("=========================")
-        _LOGGER.info("<< Fault log variables >>")
-        _LOGGER.info("=========================")
-        _LOGGER.info("self.fault_log_loaded = %s", self.fault_log_loaded)
-        _LOGGER.info("self.fault_log_total_entries = %s", self.fault_log_total_entries)
-        _LOGGER.info("self.fault_log_entry_nb = %s", self.fault_log_entry_nb)
-        _LOGGER.info("self.fault_log_msg_code = %s", self.fault_log_msg_code)
-        _LOGGER.info("self.fault_log_days_ago = %s", self.fault_log_days_ago)
-        _LOGGER.info("self.fault_log_msg_hour = %s", self.fault_log_msg_hour)
-        _LOGGER.info("self.fault_log_msg_minute = %s", self.fault_log_msg_minute)
-        _LOGGER.info("self.fault_log_todo = %s", self.fault_log_todo)
-        _LOGGER.info("self.fault_log_set_temp = %s", self.fault_log_set_temp)
-        _LOGGER.info("self.fault_log_sensor_a_temp = %s", self.fault_log_sensor_a_temp)
-        _LOGGER.info("self.fault_log_sensor_b_temp = %s", self.fault_log_sensor_b_temp)
-
-        _LOGGER.info("")
-        _LOGGER.info("=========================")
-        _LOGGER.info("<< GFCI test variables >>")
-        _LOGGER.info("=========================")
-        _LOGGER.info("self.gfci_test_loaded = %s", self.gfci_test_loaded)
-        _LOGGER.info("self.gfci_test_result = %s", self.gfci_test_result)
-        _LOGGER.info("")

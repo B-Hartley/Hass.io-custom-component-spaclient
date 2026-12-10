@@ -118,7 +118,6 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         await self.spa.get_socket()
         return await asyncio.wait_for(self.peers.get(), 1)
 
-
     async def test_control_snapshot_heartbeat_and_reconnect(self):
         self.spa.additional_information_loaded = True
         self.spa.add_info_high_range_min = 80
@@ -136,9 +135,12 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         first = self.spa.get_control_status_snapshot()
         self.assertEqual((first["target"], first["minimum"], first["maximum"]), (38.5, 26.5, 40))
         self.assertEqual(first["range_name"], "High")
-        writer.write(packet)
-        await writer.drain()
-        await self.spa.read_msg()
+        # Identical packets must not trigger redundant entity updates.
+        with patch.object(self.spa, "_notify") as notify:
+            writer.write(packet)
+            await writer.drain()
+            await self.spa.read_msg()
+            notify.assert_not_called()
         second = self.spa.get_control_status_snapshot()
         self.assertEqual(second["sequence"], first["sequence"] + 1)
         self.assertGreaterEqual(second["received"], first["received"])
@@ -172,7 +174,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         await self.spa.read_msg()
         self.assertEqual(self.spa.get_control_status_snapshot(), first)
         # Valid checksum but invalid payload, including partially parsed fields.
-        payload[5] = 255
+        # v3.6 accepts all two-bit heat modes; pump state 3 remains invalid.
+        payload[11] = 3
         writer.write(frame(b"\xff\xaf\x13", payload))
         await writer.drain()
         await self.spa.read_msg()
@@ -181,10 +184,15 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         await writer.drain()
         await self.spa.read_msg()
         self.assertEqual(self.spa.get_control_status_snapshot()["sequence"], first["sequence"] + 1)
-        writer.write(frame(b"\xff\xaf\x13", b"\x00" * 21))
-        await writer.drain()
-        await self.spa.read_msg()
-        self.assertIsNone(self.spa.get_control_status_snapshot())
+        for size in (21, 22):
+            writer.write(frame(b"\xff\xaf\x13", b"\x00" * size))
+            await writer.drain()
+            await self.spa.read_msg()
+            self.assertIsNone(self.spa.get_control_status_snapshot())
+            writer.write(packet)
+            await writer.drain()
+            await self.spa.read_msg()
+            self.assertIsNotNone(self.spa.get_control_status_snapshot())
 
 
     async def test_fragmented_frame_waits_for_complete_payload(self):
@@ -393,7 +401,6 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.spa.validate_connection = AsyncMock(return_value=True)
         self.spa.close = AsyncMock(wraps=self.spa.close)
         self.spa.set_current_time = AsyncMock()
-        self.spa.print_variables = Mock()
         for name in (
             "send_additional_information_request", "send_configuration_request",
             "send_fault_log_request", "send_filter_cycles_request",
@@ -419,7 +426,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             return Mock()
 
         self.entry = types.SimpleNamespace(
-            entry_id="test_entry", data={"host": "127.0.0.1"},
+            entry_id="test_entry", title="Spa Client", data={"host": "127.0.0.1"},
             options={"sync_time": True}, add_update_listener=Mock(return_value=Mock()),
             async_on_unload=self.unload_callbacks.append,
         )
