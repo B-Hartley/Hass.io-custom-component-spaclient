@@ -78,12 +78,12 @@ class spaclient:
         self.information_loaded = False
 
         """ Configuration variables """
-        self.cfg_pump_array = [0, 0, 0, 0, 0, 0] #To switch to development mode, replace the 0 with 1
-        self.cfg_light_array = [0, 0]            #To switch to development mode, replace the 0 with 1
-        self.cfg_circ_pump_array = [0]           #To switch to development mode, replace the 0 with 1
-        self.cfg_blower_array = [0]              #To switch to development mode, replace the 0 with 1
-        self.cfg_mister_array = [0]              #To switch to development mode, replace the 0 with 1
-        self.cfg_aux_array = [0, 0]              #To switch to development mode, replace the 0 with 1
+        self.cfg_pump_array = [0, 0, 0, 0, 0, 0]
+        self.cfg_light_array = [0, 0]
+        self.cfg_circ_pump_array = [0]
+        self.cfg_blower_array = [0]
+        self.cfg_mister_array = [0]
+        self.cfg_aux_array = [0, 0]
         self.configuration_loaded = False
 
         """ Module identification variables """
@@ -1134,12 +1134,6 @@ class spaclient:
         self.send_toggle_message(0x0c)
         self.blower = value
 
-    def set_clear_notification(self, value):
-        if self.clear_notification == value:
-            return
-        self.send_toggle_message(0x03)
-        self.clear_notification = value
-
     async def set_current_time(self):
         now = dt_util.utcnow()
         now = dt_util.as_local(now)
@@ -1215,12 +1209,6 @@ class spaclient:
         self.send_toggle_message(0x0e)
         self.mister = value
 
-    def set_normal_operation(self, value):
-        if self.normal_operation == value:
-            return
-        self.send_toggle_message(0x01)
-        self.normal_operation = value
-
     def set_pump(self, pump_num, value):
         pump_val = self.pump1
         pump_code = 0x04
@@ -1267,142 +1255,3 @@ class spaclient:
 
     async def set_temperature(self, temp):
         self.send_message(b'\x0a\xbf\x20', bytes([int(temp)]))
-
-
-    def print_variables(self):
-        _LOGGER.info("")
-        _LOGGER.info("======================")
-        _LOGGER.info("<< socket variables >>")
-        _LOGGER.info("======================")
-        _LOGGER.info("self.socket_is_connected = %s", self.socket_is_connected)
-        _LOGGER.info("self.socket_l = %s", self.socket_l)
-        _LOGGER.info("self.socket_s = %s", self.socket_s)
-        _LOGGER.info("self.socket_host_ip = %s", self.socket_host_ip)
-
-        _LOGGER.info("")
-        _LOGGER.info("=============================")
-        _LOGGER.info("<< Status update variables >>")
-        _LOGGER.info("=============================")
-        _LOGGER.info("self.hold_mode= %s", self.hold_mode)
-        _LOGGER.info("self.priming = %s", self.priming)
-        _LOGGER.info("self.current_temp = %s", self.current_temp)
-        _LOGGER.info("self.hour = %s", self.hour)
-        _LOGGER.info("self.minute = %s", self.minute)
-        _LOGGER.info("self.heat_mode = %s", self.heat_mode)
-        _LOGGER.info("self.hold_mode_remain_time = %s", self.hold_mode_remain_time)
-        _LOGGER.info("self.temp_scale = %s", self.temp_scale)
-        _LOGGER.info("self.filter_mode = %s", self.filter_mode)
-        _LOGGER.info("self.time_scale = %s", self.time_scale)
-        _LOGGER.info("self.heating = %s", self.heating)
-        _LOGGER.info("self.temp_range = %s", self.temp_range)
-        _LOGGER.info("self.pump1 = %s", self.pump1)
-        _LOGGER.info("self.pump2 = %s", self.pump2)
-        _LOGGER.info("self.pump3 = %s", self.pump3)
-        _LOGGER.info("self.pump4 = %s", self.pump4)
-        _LOGGER.info("self.pump5 = %s", self.pump5)
-        _LOGGER.info("self.pump6 = %s", self.pump6)
-        _LOGGER.info("self.circ_pump = %s", self.circ_pump)
-        _LOGGER.info("self.blower = %s", self.blower)
-        _LOGGER.info("self.light1 = %s", self.light1)
-        _LOGGER.info("self.light2 = %s", self.light2)
-        _LOGGER.info("self.mister = %s", self.mister)
-        _LOGGER.info("self.aux1 = %s", self.aux1)
-        _LOGGER.info("self.aux2 = %s", self.aux2)
-        _LOGGER.info("self.set_temp = %s", self.set_temp)
-
-        _LOGGER.info("")
-        _LOGGER.info("===========================")
-        _LOGGER.info("<< Information variables >>")
-        _LOGGER.info("===========================")
-        _LOGGER.info("self.information_loaded = %s", self.information_loaded)
-        _LOGGER.info("self.info_model_name = %s", self.info_model_name)
-        _LOGGER.info("self.info_cfg_sig = %s", self.info_cfg_sig)
-        _LOGGER.info("self.info_sw_vers = %s", self.info_sw_vers)
-        _LOGGER.info("self.info_setup = %s", self.info_setup)
-        _LOGGER.info("self.info_ssid = %s", self.info_ssid)
-        _LOGGER.info("self.info_heater_voltage = %s", self.info_heater_voltage)
-        _LOGGER.info("self.info_heater_type = %s", self.info_heater_type)
-        _LOGGER.info("self.info_dip_switch = %s", self.info_dip_switch)
-
-        _LOGGER.info("")
-        _LOGGER.info("=============================")
-        _LOGGER.info("<< Configuration variables >>")
-        _LOGGER.info("=============================")
-        _LOGGER.info("self.configuration_loaded = %s", self.configuration_loaded)
-        _LOGGER.info("self.cfg_pump_array = %s", self.cfg_pump_array)
-        _LOGGER.info("self.cfg_light_array = %s", self.cfg_light_array)
-        _LOGGER.info("self.cfg_circ_pump_array = %s", self.cfg_circ_pump_array)
-        _LOGGER.info("self.cfg_blower_array = %s", self.cfg_blower_array)
-        _LOGGER.info("self.cfg_mister_array = %s", self.cfg_mister_array)
-        _LOGGER.info("self.cfg_aux_array = %s", self.cfg_aux_array)
-
-        _LOGGER.info("")
-        _LOGGER.info("=====================================")
-        _LOGGER.info("<< Module identification variables >>")
-        _LOGGER.info("=====================================")
-        _LOGGER.info("self.module_identification_loaded = %s", self.module_identification_loaded)
-        _LOGGER.info("self.id_macaddr = %s", self.id_macaddr)
-        _LOGGER.info("self.id_mac_oui = %s", self.id_mac_oui)
-        _LOGGER.info("self.id_mac_nic = %s", self.id_mac_nic)
-
-        _LOGGER.info("")
-        _LOGGER.info("=============================")
-        _LOGGER.info("<< Filter cycles variables >>")
-        _LOGGER.info("=============================")
-        _LOGGER.info("self.filter_cycles_loaded = %s", self.filter_cycles_loaded)
-        _LOGGER.info("self.filter_1_begins_hour = %s", self.filter_1_begins_hour)
-        _LOGGER.info("self.filter_1_begins_minute = %s", self.filter_1_begins_minute)
-        _LOGGER.info("self.filter_1_runs_hour = %s", self.filter_1_runs_hour)
-        _LOGGER.info("self.filter_1_runs_minute = %s", self.filter_1_runs_minute)
-        _LOGGER.info("self.filter_2_enabled = %s", self.filter_2_enabled)
-        _LOGGER.info("self.filter_2_begins_hour = %s", self.filter_2_begins_hour)
-        _LOGGER.info("self.filter_2_begins_minute = %s", self.filter_2_begins_minute)
-        _LOGGER.info("self.filter_2_runs_hour = %s", self.filter_2_runs_hour)
-        _LOGGER.info("self.filter_2_runs_minute = %s", self.filter_2_runs_minute)
-
-        _LOGGER.info("")
-        _LOGGER.info("======================================")
-        _LOGGER.info("<< Additional information variables >>")
-        _LOGGER.info("======================================")
-        _LOGGER.info("self.additional_information_loaded = %s", self.additional_information_loaded)
-        _LOGGER.info("self.add_info_low_range_min = %s", self.add_info_low_range_min)
-        _LOGGER.info("self.add_info_low_range_max = %s", self.add_info_low_range_max)
-        _LOGGER.info("self.add_info_high_range_min = %s", self.add_info_high_range_min)
-        _LOGGER.info("self.add_info_high_range_max = %s", self.add_info_high_range_max)
-        _LOGGER.info("self.add_info_nb_of_pumps = %s", self.add_info_nb_of_pumps)
-
-        _LOGGER.info("")
-        _LOGGER.info("===========================")
-        _LOGGER.info("<< Preferences variables >>")
-        _LOGGER.info("===========================")
-        _LOGGER.info("self.preferences_loaded = %s", self.preferences_loaded)
-        _LOGGER.info("self.pref_reminder = %s", self.pref_reminder)
-        _LOGGER.info("self.pref_temp_scale = %s", self.pref_temp_scale)
-        _LOGGER.info("self.pref_clock_mode = %s", self.pref_clock_mode)
-        _LOGGER.info("self.pref_clean_up_cycle = %s", self.pref_clean_up_cycle)
-        _LOGGER.info("self.pref_dolphin_address = %s", self.pref_dolphin_address)
-        _LOGGER.info("self.pref_m8_ai = %s", self.pref_m8_ai)
-
-        _LOGGER.info("")
-        _LOGGER.info("=========================")
-        _LOGGER.info("<< Fault log variables >>")
-        _LOGGER.info("=========================")
-        _LOGGER.info("self.fault_log_loaded = %s", self.fault_log_loaded)
-        _LOGGER.info("self.fault_log_total_entries = %s", self.fault_log_total_entries)
-        _LOGGER.info("self.fault_log_entry_nb = %s", self.fault_log_entry_nb)
-        _LOGGER.info("self.fault_log_msg_code = %s", self.fault_log_msg_code)
-        _LOGGER.info("self.fault_log_days_ago = %s", self.fault_log_days_ago)
-        _LOGGER.info("self.fault_log_msg_hour = %s", self.fault_log_msg_hour)
-        _LOGGER.info("self.fault_log_msg_minute = %s", self.fault_log_msg_minute)
-        _LOGGER.info("self.fault_log_todo = %s", self.fault_log_todo)
-        _LOGGER.info("self.fault_log_set_temp = %s", self.fault_log_set_temp)
-        _LOGGER.info("self.fault_log_sensor_a_temp = %s", self.fault_log_sensor_a_temp)
-        _LOGGER.info("self.fault_log_sensor_b_temp = %s", self.fault_log_sensor_b_temp)
-
-        _LOGGER.info("")
-        _LOGGER.info("=========================")
-        _LOGGER.info("<< GFCI test variables >>")
-        _LOGGER.info("=========================")
-        _LOGGER.info("self.gfci_test_loaded = %s", self.gfci_test_loaded)
-        _LOGGER.info("self.gfci_test_result = %s", self.gfci_test_result)
-        _LOGGER.info("")
