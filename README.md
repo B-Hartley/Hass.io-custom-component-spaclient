@@ -16,7 +16,7 @@ Since the event where my spa emptied when it was -30°C outside and it took me a
 
 ## Hot Tub Manager development fork
 
-This branch reconciles upstream v3.6 (push entities, native temperature API and protocol fixes) with physical-status snapshots and bounded, status-independent reconnect diagnostics. Version `3.6.1.dev2` adds packet-derived circulation state for advisory temperature estimation; `3.6.1.dev1` remains compatible with the earlier physical-evidence contract; upstream v3.6 does not provide its physical-evidence contract. Use this repository and the verified revision, not an upstream HACS upgrade. Keep existing automations and native filtration in place until commissioning. The diagnostics endpoint exports allowlisted connection fields, not raw frames or identifiers.
+This branch reconciles upstream v3.7.1 with physical-status snapshots, packet-derived circulation and bounded, status-independent reconnect diagnostics. Version `3.7.1.dev1` preserves the earlier physical-evidence contract. Upstream replaces the Standby Mode switch with a Stop Pumps button; the packet-derived legacy native-mode label remains conservative for compatibility. Use this repository and the verified revision, not an upstream HACS upgrade. Keep existing automations and native filtration in place until commissioning. The diagnostics endpoint exports allowlisted connection fields, not raw frames or identifiers.
 
 ### Verified installation package
 
@@ -86,7 +86,7 @@ Pump 4 | Switch | ? | Off, Low, High
 Pump 5 | Switch | ? | Off, Low, High
 Pump 6 | Switch | ? | Off, Low, High
 Spa Thermostat | Climate | ✓ | N/A
-Standby Mode | Switch | ✓ | N/A
+Stop Pumps | Button | ? | N/A
 Temperature Range | Switch | ✓ | Low, High
 
 Option | Tested
@@ -105,10 +105,10 @@ When reporting a problem, please attach the diagnostics file: **Settings > Devic
 No spa? `tests/fake_spa.py` emulates a bwa Wi-Fi Module with every piece of equipment (6 pumps, 2 lights, circulation pump, blower, mister, 2 auxiliaries). It only needs Python 3.8+:
 
 ```
-python tests/fake_spa.py            # options: --celsius, --single-speed (pumps)
+python tests/fake_spa.py            # options: --celsius, --single-speed (pumps), --time-scale 60
 ```
 
-Then add the Spa Client integration with the IP address of the computer running the emulator. Commands from Home Assistant change the emulated spa, and the water slowly heats up to the set temperature.
+Then add the Spa Client integration with the IP address of the computer running the emulator. Commands from Home Assistant change the emulated spa, and the water slowly heats up to the set temperature. The pumps follow the rules of a Balboa BP controller: pump 1 Low runs on its own to heat, filter and circulate (with two-speed pumps), pumps started by hand stop after 30 minutes at Low and 15 minutes at High, and Hold mode stops every pump. `--time-scale 60` makes these timers 60 times faster.
 
 The unit tests use the same emulator and need Python 3.11+:
 

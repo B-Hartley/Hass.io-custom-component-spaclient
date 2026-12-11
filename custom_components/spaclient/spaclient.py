@@ -11,6 +11,8 @@ from homeassistant.const import UnitOfTemperature
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 IO_TIMEOUT = 5
+# The spa's panel sets filter cycles in 15-minute steps (TP600/TP400 user guide)
+FILTER_CYCLE_STEP = 15
 REQUEST_TIMEOUT = 15
 KEEPALIVE_INTERVAL = 30
 
@@ -63,7 +65,6 @@ class spaclient:
         self.aux1 = "Off"
         self.aux2 = "Off"
         self.set_temp = 0
-        self.standby_mode = 0
 
         """ Information variables """
         self.info_model_name = "Unknown"
@@ -767,7 +768,6 @@ class spaclient:
         self.aux1 = "Off" if (byte_array[15] & 0x08) == 0 else "On"
         self.aux2 = "Off" if (byte_array[15] & 0x10) == 0 else "On"
         self.set_temp = byte_array[20]
-        self.standby_mode = 1 if (byte_array[22] & 0x01) == 1 else 0
 
 
     def get_control_status_snapshot(self):
@@ -869,6 +869,9 @@ class spaclient:
 
     def get_fault_log_msg_code(self):
         return self.fault_log_msg_code
+
+    def get_fault_log_total_entries(self):
+        return self.fault_log_total_entries
 
     def get_filter_begins(self, filter_num):
         if filter_num == 1:
@@ -1021,8 +1024,6 @@ class spaclient:
     def get_ssid(self):
         return self.info_ssid
 
-    def get_standby_mode(self):
-        return self.standby_mode
 
     def get_temp_range(self):
         return self.temp_range
@@ -1147,22 +1148,32 @@ class spaclient:
         else:
             self.send_message(b'\x0a\xbf\x21', bytes([now.hour]) + bytes([now.minute]))
 
+    @staticmethod
+    def round_filter_cycle_time(value):
+        """Round a time to the nearest 15 minutes, in minutes since midnight."""
+        minutes = value.hour * 60 + value.minute
+        return (minutes * 2 + FILTER_CYCLE_STEP) // (FILTER_CYCLE_STEP * 2) * FILTER_CYCLE_STEP
+
     def set_filter_cycle_begins_time(self, filter_num, value):
+        # 23:53 rounds to 24:00, which is midnight
+        hour, minute = divmod(self.round_filter_cycle_time(value) % 1440, 60)
         if filter_num == 1:
-            self.filter_1_begins_hour = value.hour
-            self.filter_1_begins_minute = value.minute
+            self.filter_1_begins_hour = hour
+            self.filter_1_begins_minute = minute
         if filter_num == 2:
-            self.filter_2_begins_hour = value.hour
-            self.filter_2_begins_minute = value.minute
+            self.filter_2_begins_hour = hour
+            self.filter_2_begins_minute = minute
         self.send_filter_cycles_config()
 
     def set_filter_cycle_runs_time(self, filter_num, value):
+        # A duration cannot reach 24 hours: 23:45 is the longest
+        hour, minute = divmod(min(self.round_filter_cycle_time(value), 1440 - FILTER_CYCLE_STEP), 60)
         if filter_num == 1:
-            self.filter_1_runs_hour = value.hour
-            self.filter_1_runs_minute = value.minute
+            self.filter_1_runs_hour = hour
+            self.filter_1_runs_minute = minute
         if filter_num == 2:
-            self.filter_2_runs_hour = value.hour
-            self.filter_2_runs_minute = value.minute
+            self.filter_2_runs_hour = hour
+            self.filter_2_runs_minute = minute
         self.send_filter_cycles_config()
 
     def set_filter2_enabled(self, value):
@@ -1244,11 +1255,9 @@ class spaclient:
         if pump_num == 6:
             self.pump6 = value
 
-    def set_standby_mode(self, value):
-        if self.standby_mode == value:
-            return
+    def stop_pumps(self):
+        """Turn every pump off at once (the spa's Soak function)."""
         self.send_toggle_message(0x1d)
-        self.standby_mode = value
 
     def set_temp_range(self, value):
         if self.temp_range == value:
@@ -1258,9 +1267,6 @@ class spaclient:
 
     async def set_temperature(self, temp):
         self.send_message(b'\x0a\xbf\x20', bytes([int(temp)]))
-
-    def set_temperature_scale(self, temperature_scale): #Not use yet!
-        self.send_message(b'\x0a\xbf\x27', bytes([]) + bytes([]))
 
 
     def print_variables(self):
@@ -1303,7 +1309,6 @@ class spaclient:
         _LOGGER.info("self.aux1 = %s", self.aux1)
         _LOGGER.info("self.aux2 = %s", self.aux2)
         _LOGGER.info("self.set_temp = %s", self.set_temp)
-        _LOGGER.info("self.standby_mode = %s", self.standby_mode)
 
         _LOGGER.info("")
         _LOGGER.info("===========================")

@@ -6,7 +6,6 @@ No Home Assistant instance or spa is needed.
 import asyncio
 from datetime import time
 import importlib.util
-import logging
 from pathlib import Path
 import sys
 import types
@@ -40,9 +39,12 @@ def load_platform(platform, package_name, ha_modules):
             self._spaclient = spaclient
 
     package.SpaClientDevice = SpaClientDevice
-    const = types.ModuleType(package_name + ".const")
-    const._LOGGER = logging.getLogger("spaclient_platform_test")
-    const.DOMAIN, const.ICONS, const.SPA = "spaclient", {}, "spa"
+    # The real constants: const.py only needs the standard library
+    const_spec = importlib.util.spec_from_file_location(
+        package_name + ".const", Path(spa_module.__file__).parent / "const.py"
+    )
+    const = importlib.util.module_from_spec(const_spec)
+    const_spec.loader.exec_module(const)
     sys.modules.update({package_name: package, package_name + ".const": const})
     sys.modules.setdefault("homeassistant.components", types.ModuleType("homeassistant.components"))
     ha_const = sys.modules["homeassistant.const"]
@@ -67,14 +69,28 @@ def load_climate_platform(native_api):
     """native_api: Home Assistant 2026.11+ (native_* temperature properties)."""
     climate = types.ModuleType("homeassistant.components.climate")
     climate.ClimateEntity = type("ClimateEntity", (), {"native_temperature_unit": None} if native_api else {})
-    climate.ClimateEntityFeature = types.SimpleNamespace(TARGET_TEMPERATURE=1)
-    climate.HVACAction = types.SimpleNamespace(HEATING="heating", IDLE="idle")
-    climate.HVACMode = types.SimpleNamespace(HEAT="heat", OFF="off")
+    climate.ClimateEntityFeature = types.SimpleNamespace(TARGET_TEMPERATURE=1, TURN_ON=128, TURN_OFF=256)
+    climate.HVACAction = types.SimpleNamespace(HEATING="heating", IDLE="idle", OFF="off")
+    climate.HVACMode = types.SimpleNamespace(AUTO="auto", HEAT="heat", OFF="off")
     name = "spa_climate_package" + ("" if native_api else "_legacy")
     return load_platform("climate", name, {"homeassistant.components.climate": climate})
 
 
+def load_sensor_platform():
+    sensor = types.ModuleType("homeassistant.components.sensor")
+    sensor.SensorEntity = object
+    return load_platform("sensor", "spa_sensor_package", {"homeassistant.components.sensor": sensor})
+
+
+def load_button_platform():
+    button = types.ModuleType("homeassistant.components.button")
+    button.ButtonEntity = object
+    return load_platform("button", "spa_button_package", {"homeassistant.components.button": button})
+
+
 switch_platform = load_switch_platform()
+button_platform = load_button_platform()
+sensor_platform = load_sensor_platform()
 climate_platform = load_climate_platform(native_api=True)
 legacy_climate_platform = load_climate_platform(native_api=False)
 
@@ -234,6 +250,9 @@ class PumpSwitchTests:
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
+        # An idle spa: no heating and no filter cycle, so nothing runs pump 1 on its own
+        self.fake.clock = lambda: 600
+        self.fake.set_temp = self.fake.current_temp
         await self.set_up_like_home_assistant()
         self.pump = switch_platform.SpaPump(1, self.spa, None)
 
@@ -366,27 +385,84 @@ class FilterCycleEndTests(unittest.TestCase):
         self.assertEqual(spa.get_filter_ends(2), "09:05")
 
 
-class StandbySwitchTests(FakeSpaTests):
+class FilterCycleStepTests(FakeSpaTests):
+    """Filter cycles are sent in the 15-minute steps of the spa's panel (issue #63)."""
+
     async def asyncSetUp(self):
         await super().asyncSetUp()
         await self.set_up_like_home_assistant()
-        self.switch = switch_platform.StandbyMode(self.spa, None)
 
-    async def test_turn_on_twice_stays_on(self):
-        await self.switch.async_turn_on()
-        await self.wait_until(lambda: self.fake.standby_mode)
-        await self.wait_until(lambda: self.spa.status_chunk_array[3 + 22] & 0x01)
-        # Already on: a second "on" must not send a toggle that turns it off
-        await self.switch.async_turn_on()
-        await asyncio.sleep(0.3)
-        self.assertTrue(self.fake.standby_mode)
-        await self.switch.async_turn_off()
-        await self.wait_until(lambda: not self.fake.standby_mode)
+    async def sent(self, set_value, filter_num, value):
+        """Set a filter cycle time and return the 4 bytes of that cycle the spa received."""
+        set_value(filter_num, time(*value))
+        spa = self.spa
+        expected = [
+            spa.filter_1_begins_hour, spa.filter_1_begins_minute, spa.filter_1_runs_hour, spa.filter_1_runs_minute,
+            spa.filter_2_enabled << 7 | spa.filter_2_begins_hour, spa.filter_2_begins_minute,
+            spa.filter_2_runs_hour, spa.filter_2_runs_minute,
+        ]
+        await self.wait_until(lambda: self.fake.filter_cycles == expected)
+        offset = 0 if filter_num == 1 else 4
+        return self.fake.filter_cycles[offset:offset + 4]
 
-    async def test_turn_off_when_off_does_nothing(self):
-        await self.switch.async_turn_off()
+    async def test_begins_rounds_to_the_nearest_15_minutes(self):
+        begins = self.spa.set_filter_cycle_begins_time
+        self.assertEqual((await self.sent(begins, 1, (7, 18)))[:2], [7, 15])
+        self.assertEqual((await self.sent(begins, 1, (7, 23)))[:2], [7, 30])
+        self.assertEqual((await self.sent(begins, 1, (23, 53)))[:2], [0, 0])
+        self.assertEqual(self.spa.get_filter_begins(1), "00:00")
+
+    async def test_runs_rounds_and_stays_under_24_hours(self):
+        runs = self.spa.set_filter_cycle_runs_time
+        self.assertEqual((await self.sent(runs, 1, (2, 7)))[2:], [2, 0])
+        self.assertEqual((await self.sent(runs, 1, (2, 8)))[2:], [2, 15])
+        self.assertEqual((await self.sent(runs, 1, (23, 55)))[2:], [23, 45])
+
+    async def test_cycle_2_keeps_its_enable_bit(self):
+        cycle = await self.sent(self.spa.set_filter_cycle_begins_time, 2, (9, 10))
+        self.assertEqual(cycle[:2], [0x80 | 9, 15])
+
+
+class LastKnownFaultTests(FakeSpaTests):
+    async def fault(self, entries, code):
+        self.fake.fault_log = (entries, code)
+        await self.set_up_like_home_assistant()
+        return sensor_platform.SpaFaultLog(self.spa, None).native_value
+
+    async def test_known_code(self):
+        self.assertEqual(await self.fault(3, 26), "Sensors are out of sync -- Call for service")
+
+    async def test_suction_blockage(self):
+        self.assertEqual(await self.fault(1, 33), "Safety trip - Pump suction blockage")
+
+    async def test_unknown_code_is_shown(self):
+        self.assertEqual(await self.fault(1, 99), "Unknown fault (code 99)")
+
+    async def test_empty_fault_log(self):
+        self.assertIsNone(await self.fault(0, 0))
+
+
+class StopPumpsButtonTests(FakeSpaTests):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # An idle spa: nothing needs pump 1 once the other pumps stop
+        self.fake.clock = lambda: 600
+        self.fake.set_temp = self.fake.current_temp
+        await self.set_up_like_home_assistant()
+        self.button = button_platform.StopPumps(self.spa, None)
+
+    async def test_press_stops_every_pump(self):
+        self.fake.pumps[1], self.fake.pumps[3] = 2, 1
+        await self.wait_until(lambda: self.spa.get_pump(2) == "High" and self.spa.get_pump(1) == "Low")
+        await self.button.async_press()
+        await self.wait_until(lambda: self.fake.pumps == [0] * 6)
+        await self.wait_until(lambda: [self.spa.get_pump(n) for n in range(1, 7)] == ["Off"] * 6)
+
+    async def test_press_twice_keeps_them_off(self):
+        await self.button.async_press()
+        await self.button.async_press()
         await asyncio.sleep(0.3)
-        self.assertFalse(self.fake.standby_mode)
+        self.assertEqual(self.fake.pumps, [0] * 6)
 
 
 class BackgroundTaskTests(FakeSpaTests):
@@ -500,6 +576,51 @@ class ThermostatTests(FakeSpaTests):
         await self.set_up_like_home_assistant()
         self.thermostat = climate_platform.SpaThermostat(self.spa, None)
         self.thermostat.hass = home_assistant("C")
+
+    async def test_hvac_mode_is_the_heat_mode(self):
+        for heat_mode, hvac_mode in ((0, "heat"), (1, "off"), (2, "auto")):
+            self.fake.heat_mode = heat_mode
+            await self.wait_until(lambda: self.thermostat.hvac_mode == hvac_mode)
+
+    async def test_set_hvac_mode_off_and_heat(self):
+        await self.thermostat.async_set_hvac_mode("off")
+        await self.wait_until(lambda: self.fake.heat_mode == 1)
+        await self.wait_until(lambda: self.thermostat.hvac_mode == "off")
+        await self.thermostat.async_set_hvac_mode("heat")
+        await self.wait_until(lambda: self.fake.heat_mode == 0)
+        await self.wait_until(lambda: self.thermostat.hvac_mode == "heat")
+
+    async def test_set_hvac_mode_from_ready_in_rest(self):
+        self.fake.heat_mode = 2
+        await self.wait_until(lambda: self.thermostat.hvac_mode == "auto")
+        await self.thermostat.async_set_hvac_mode("heat")  # two toggles: Rest, then Ready
+        await self.wait_until(lambda: self.fake.heat_mode == 0)
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.fake.heat_mode, 0)
+
+    async def test_turn_off_and_on(self):
+        self.assertEqual(self.thermostat.supported_features, 1 | 128 | 256)
+        await self.thermostat.async_turn_off()
+        await self.wait_until(lambda: self.fake.heat_mode == 1)
+        await self.thermostat.async_turn_on()
+        await self.wait_until(lambda: self.fake.heat_mode == 0)
+
+    async def test_turn_on_from_ready_in_rest(self):
+        self.fake.heat_mode = 2
+        await self.wait_until(lambda: self.thermostat.hvac_mode == "auto")
+        await self.thermostat.async_turn_on()
+        await self.wait_until(lambda: self.fake.heat_mode == 0)
+
+    async def test_set_hvac_mode_auto_is_ignored(self):
+        await self.thermostat.async_set_hvac_mode("auto")
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.fake.heat_mode, 0)
+
+    async def test_rest_without_heating_is_off(self):
+        self.fake.set_temp = self.fake.current_temp
+        self.fake.clock = lambda: 600  # outside the filter cycles: Rest does not heat
+        self.fake.heat_mode = 1
+        await self.wait_until(lambda: self.thermostat.hvac_action == "off")
 
     async def test_heat_waiting_is_idle(self):
         self.fake.set_temp = self.fake.current_temp
