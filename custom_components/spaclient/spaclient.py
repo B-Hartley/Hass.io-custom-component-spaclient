@@ -1309,7 +1309,6 @@ class spaclient:
         _LOGGER.info("self.aux1 = %s", self.aux1)
         _LOGGER.info("self.aux2 = %s", self.aux2)
         _LOGGER.info("self.set_temp = %s", self.set_temp)
-        _LOGGER.info("self.standby_mode = %s", self.standby_mode)
 
         _LOGGER.info("")
         _LOGGER.info("===========================")
