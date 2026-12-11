@@ -16,7 +16,7 @@ Since the event where my spa emptied when it was -30°C outside and it took me a
 
 ## Hot Tub Manager development fork
 
-This branch reconciles upstream v3.6 (push entities, native temperature API and protocol fixes) with physical-status snapshots and bounded, status-independent reconnect diagnostics. Version `3.6.1.dev2` adds packet-derived circulation state for advisory temperature estimation; `3.6.1.dev1` remains compatible with the earlier physical-evidence contract; upstream v3.6 does not provide its physical-evidence contract. Use this repository and the verified revision, not an upstream HACS upgrade. Keep existing automations and native filtration in place until commissioning. The diagnostics endpoint exports allowlisted connection fields, not raw frames or identifiers.
+This branch reconciles upstream v3.7.1 with physical-status snapshots, packet-derived circulation and bounded, status-independent reconnect diagnostics. Version `3.7.1.dev1` preserves the earlier physical-evidence contract. Upstream replaces the Standby Mode switch with a Stop Pumps button; the packet-derived legacy native-mode label remains conservative for compatibility. Use this repository and the verified revision, not an upstream HACS upgrade. Keep existing automations and native filtration in place until commissioning. The diagnostics endpoint exports allowlisted connection fields, not raw frames or identifiers.
 
 ### Verified installation package
 
