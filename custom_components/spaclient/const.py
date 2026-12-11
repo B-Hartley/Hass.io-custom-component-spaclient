@@ -9,6 +9,7 @@ SPA = "spa"
 
 SPACLIENT_COMPONENTS = [
     "binary_sensor",
+    "button",
     "climate",
     "light",
     "sensor",
@@ -32,6 +33,7 @@ FAULT_MSG = {
     30: "The heater is too hot",
     31: "Sensor A Fault",
     32: "Sensor B Fault",
+    33: "Safety trip - Pump suction blockage",
     34: "A pump may be stuck on",
     35: "Hot fault",
     36: "The GFCI test failed",
@@ -55,6 +57,6 @@ ICONS = {
     "Pump 5": "mdi:pump",
     "Pump 6": "mdi:pump",
     "Spa Thermostat": "mdi:hot-tub",
-    "Standby Mode": "mdi:ungroup",
+    "Stop Pumps": "mdi:pump-off",
     "Temperature Range": "mdi:thermometer-lines",
 }
