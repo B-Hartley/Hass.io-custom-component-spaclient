@@ -845,6 +845,11 @@ class spaclient:
             "heating": {0: False, 1: True, 2: False}.get((payload[10] & 0x30) >> 4),
             "native_mode": native_mode,
             "circulation": bool(payload[13] & 0x02),
+            # Use the same status byte as the upstream light parser, but
+            # preserve unknown/reserved codes and absent equipment. Never
+            # expose the optimistic cached state as physical acknowledgement.
+            "light1": {0: False, 3: True}.get(payload[14] & 0x03) if self.cfg_light_array[0] else None,
+            "light2": {0: False, 3: True}.get((payload[14] >> 2) & 0x03) if self.cfg_light_array[1] else None,
         }
 
 
