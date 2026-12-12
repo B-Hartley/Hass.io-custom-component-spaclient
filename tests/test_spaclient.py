@@ -270,6 +270,37 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             self.spa.standby_mode=self.spa.hold_mode=0
             self.assertEqual(self.spa.get_control_status_snapshot()["native_mode"],expected)
 
+    async def test_lights_use_accepted_packet_not_optimistic_state(self):
+        self.spa.additional_information_loaded = True
+        self.spa.add_info_high_range_min = 80
+        self.spa.add_info_high_range_max = 104
+        self.spa.information_loaded = self.spa.preferences_loaded = True
+        self.spa.configuration_loaded = self.spa.module_identification_loaded = True
+        self.spa.cfg_light_array = [1, 1]
+        _, writer = await self.connect()
+        payload = bytearray(24)
+        payload[2], payload[9], payload[10], payload[20] = 76, 1, 4, 77
+        for flags, expected in ((0, (False, False)), (3, (True, False)),
+                                (12, (False, True)), (15, (True, True)),
+                                (9, (None, None)), (6, (None, None))):
+            payload[14] = flags
+            writer.write(frame(b"\xff\xaf\x13", payload))
+            await writer.drain()
+            await self.spa.read_msg()
+            actual=self.spa.get_control_status_snapshot()
+            self.assertEqual((actual["light1"],actual["light2"]), expected)
+            self.spa.light1=not self.spa.light1
+            self.spa.light2=not self.spa.light2
+            self.assertEqual(self.spa.get_control_status_snapshot(),actual)
+        self.spa.cfg_light_array=[1,0]
+        payload[14]=15
+        writer.write(frame(b"\xff\xaf\x13",payload))
+        await writer.drain()
+        await self.spa.read_msg()
+        actual=self.spa.get_control_status_snapshot()
+        self.assertIs(actual["light1"],True)
+        self.assertIsNone(actual["light2"])
+
     async def test_control_snapshot_rejects_bad_status_and_recovers(self):
         self.spa.additional_information_loaded = True
         self.spa.add_info_high_range_min = 80
