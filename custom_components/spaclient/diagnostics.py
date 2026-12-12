@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 _REASONS = {
     "connect_error", "read_timeout", "read_eof", "read_error", "write_error",
-    "write_timeout", "request_timeout", "validation_timeout",
+    "write_timeout", "request_timeout", "validation_timeout", "status_timeout",
 }
 _ERRORS = {
     "OSError", "TimeoutError", "ConnectionError", "ConnectionRefusedError",
