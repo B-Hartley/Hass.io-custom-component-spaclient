@@ -15,6 +15,7 @@ IO_TIMEOUT = 5
 FILTER_CYCLE_STEP = 15
 REQUEST_TIMEOUT = 15
 KEEPALIVE_INTERVAL = 30
+STATUS_TIMEOUT = 15
 
 
 class spaclient:
@@ -32,6 +33,7 @@ class spaclient:
         self._outage_since = None
         self._last_connection_error = None
         self._last_disconnect_reason = None
+        self._status_watchdog_since = None
 
         """ Status update variable """
         self.status_chunk_array = []
@@ -153,6 +155,7 @@ class spaclient:
             _LOGGER.debug("Spa TCP connection failed: %s", err)
             self._disconnect(reason="connect_error")
             return False
+        self._status_watchdog_since = monotonic()
         return True
 
     def _record_connection_failure(self, reason, *, status_lost=False):
@@ -174,6 +177,7 @@ class spaclient:
                 reason, status_lost=self.socket_is_connected
             )
         self._control_status_received = None
+        self._status_watchdog_since = None
         self.socket_is_connected = False
         self.status_chunk_array = []
         if self.socket_s is not None:
@@ -351,6 +355,7 @@ class spaclient:
                     and self._control_status_received is not None):
                 self._control_status_sequence += 1
                 self._control_status_received = monotonic()
+                self._status_watchdog_since = self._control_status_received
                 return True
 
         if chunk != self.status_chunk_array:
@@ -369,6 +374,7 @@ class spaclient:
                     self._outage_since = None
                 self._control_status_sequence += 1
                 self._control_status_received = monotonic()
+                self._status_watchdog_since = self._control_status_received
                 self._notify()
                 return True
 
@@ -424,11 +430,19 @@ class spaclient:
 
     async def read_all_msg(self):
         while True:
-            if self.socket_s is not None:
+            writer = self.socket_s
+            if writer is not None:
                 try:
                     await self.read_msg()
                 except Exception:  # Never stop reading: log and go on with the next frame
                     _LOGGER.exception("Unexpected error while reading the spa")
+                # A gateway may still send replies or invalid frames while
+                # physical status has stopped. Do not let unrelated traffic
+                # keep an obsolete status alive. Reuse the existing reconnect
+                # loop; never close a replacement socket after an old read.
+                if (self.socket_s is writer and self._status_watchdog_since is not None
+                        and monotonic() - self._status_watchdog_since >= STATUS_TIMEOUT):
+                    self._disconnect(reason="status_timeout")
             await asyncio.sleep(.1)
 
 

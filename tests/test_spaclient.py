@@ -357,6 +357,78 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.spa.get_connection_diagnostics()["status_losses"], 1)
             self.assertIsNone(self.spa.get_connection_diagnostics()["outage_seconds"])
 
+    async def test_nonstatus_traffic_cannot_keep_stale_physical_status_connected(self):
+        _, writer = await self.connect()
+        writer.write(status_frame())
+        await writer.drain()
+        self.assertTrue(await self.spa.read_msg())
+        self.assertTrue(self.spa.socket_is_connected)
+        original = self.spa.socket_s
+        async def unrelated_traffic():
+            with suppress(OSError):
+                while True:
+                    writer.write(frame(b"\x01\x02\x03", b"\x00"))
+                    await writer.drain()
+                    await asyncio.sleep(.02)
+        with patch.object(spa_module, "STATUS_TIMEOUT", .25):
+            self.task(unrelated_traffic())
+            self.task(self.spa.read_all_msg())
+            async with asyncio.timeout(1.5):
+                while self.spa.socket_s is original:
+                    await asyncio.sleep(.01)
+        health=self.spa.get_connection_diagnostics()
+        self.assertFalse(health["tcp_open"])
+        self.assertFalse(health["status_connected"])
+        self.assertEqual(health["last_disconnect_reason"], "status_timeout")
+        self.assertEqual(health["status_losses"], 1)
+        self.assertIsNone(self.spa.get_control_status_snapshot())
+        self.task(self.spa.keep_alive_call())
+        _, replacement=await asyncio.wait_for(self.peers.get(), 1)
+        replacement.write(status_frame())
+        await replacement.drain()
+        async with asyncio.timeout(1):
+            while not self.spa.socket_is_connected:
+                await asyncio.sleep(.01)
+        self.assertEqual(self.spa.get_connection_diagnostics()["attempts"],2)
+        self.assertIsNone(self.spa.get_connection_diagnostics()["outage_seconds"])
+
+    async def test_nonstatus_traffic_without_initial_status_is_bounded(self):
+        _, writer = await self.connect()
+        original=self.spa.socket_s
+        async def unrelated_traffic():
+            with suppress(OSError):
+                while True:
+                    writer.write(frame(b"\x01\x02\x03", b"\x00"))
+                    await writer.drain()
+                    await asyncio.sleep(.02)
+        with patch.object(spa_module, "STATUS_TIMEOUT", .25):
+            self.task(unrelated_traffic())
+            self.task(self.spa.read_all_msg())
+            async with asyncio.timeout(1.5):
+                while self.spa.socket_s is original:
+                    await asyncio.sleep(.01)
+        health=self.spa.get_connection_diagnostics()
+        self.assertEqual(health["last_disconnect_reason"],"status_timeout")
+        self.assertEqual(health["status_losses"],0)
+        self.assertIsNotNone(health["outage_seconds"])
+
+    async def test_identical_physical_heartbeats_renew_status_deadline(self):
+        _, writer=await self.connect()
+        original=self.spa.socket_s
+        async def heartbeats():
+            with suppress(OSError):
+                while True:
+                    writer.write(status_frame())
+                    await writer.drain()
+                    await asyncio.sleep(.03)
+        with patch.object(spa_module,"STATUS_TIMEOUT",.25):
+            self.task(heartbeats())
+            self.task(self.spa.read_all_msg())
+            await asyncio.sleep(.65)
+            self.assertIs(self.spa.socket_s,original)
+            self.assertTrue(self.spa.socket_is_connected)
+            self.assertGreater(self.spa._control_status_sequence,2)
+
     async def test_validation_probes_gateway_waiting_for_first_request(self):
         validation = self.task(self.spa.validate_connection())
         reader, writer = await asyncio.wait_for(self.peers.get(), .5)
