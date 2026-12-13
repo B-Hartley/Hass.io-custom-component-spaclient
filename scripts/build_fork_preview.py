@@ -7,7 +7,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
-    "__init__.py", "manifest.json", "version.py", "spaclient.py",
+    "__init__.py", "manifest.json", "version.py", "spaclient.py", "status.py",
     "diagnostics.py", "climate.py", "config_flow.py", "const.py",
     "binary_sensor.py", "light.py", "sensor.py", "switch.py", "time.py",
     "strings.json", "translations/en.json",
