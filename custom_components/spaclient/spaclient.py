@@ -167,6 +167,8 @@ class spaclient:
         self._last_disconnect_reason = reason
         if self._outage_since is None:
             self._outage_since = monotonic()
+            if reason == "connect_error" and self._last_connection_error:
+                reason += f": {self._last_connection_error}"
             _LOGGER.warning("Spa connection unavailable (%s)", reason)
 
     def _disconnect(self, *, reason=None):

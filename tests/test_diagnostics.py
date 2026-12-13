@@ -72,6 +72,29 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         result = await diagnostics.async_get_config_entry_diagnostics(SimpleNamespace(data={}), self.entry)
         self.assertEqual(result, {"client_version": diagnostics.CLIENT_VERSION, "status": "not_loaded", "connection": None})
 
+    async def test_failed_setup_exports_only_the_captured_health(self):
+        failure = {
+            "tcp_open": False, "status_connected": False,
+            "attempts": 1, "tcp_failures": 1, "status_losses": 0,
+            "outage_seconds": 0.2, "status_age_seconds": None,
+            "last_tcp_error_type": "ConnectionRefusedError",
+            "last_disconnect_reason": "connect_error",
+            "host": "198.51.100.7", "error": "private network details",
+        }
+        hass = SimpleNamespace(data={"spaclient": {"example-entry": {"setup_failure": failure}}})
+        result = await diagnostics.async_get_config_entry_diagnostics(hass, self.entry)
+        self.assertEqual(result["status"], "setup_retry")
+        self.assertEqual(result["connection"]["last_tcp_error_type"], "ConnectionRefusedError")
+        self.assertEqual(result["connection"]["outage_seconds"], 0.2)
+        self.assertNotIn("198.51.100.7", json.dumps(result))
+        self.assertNotIn("private", json.dumps(result))
+
+    async def test_invalid_failure_snapshot_is_unavailable(self):
+        hass = SimpleNamespace(data={"spaclient": {"example-entry": {"setup_failure": "private"}}})
+        result = await diagnostics.async_get_config_entry_diagnostics(hass, self.entry)
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIsNone(result["connection"])
+
     async def test_failed_getter_does_not_export_exception(self):
         getter = Mock(side_effect=RuntimeError("private network address"))
         result = await diagnostics.async_get_config_entry_diagnostics(
