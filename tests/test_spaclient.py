@@ -383,6 +383,49 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.spa._control_status_sequence, 3)
         listener.assert_called_once()
 
+    async def test_unchanged_status_reconciles_ignored_light_and_pump_toggles(self):
+        self.spa.additional_information_loaded = True
+        self.spa.add_info_high_range_min = 80
+        self.spa.add_info_high_range_max = 104
+        self.spa.information_loaded = self.spa.preferences_loaded = True
+        self.spa.configuration_loaded = self.spa.module_identification_loaded = True
+        self.spa.cfg_light_array = [1, 0]
+        reader, writer = await self.connect()
+        payload = bytearray(24)
+        payload[2], payload[9], payload[10], payload[20] = 76, 1, 4, 78
+        packet = frame(b"\xff\xaf\x13", payload)
+        writer.write(packet)
+        await writer.drain()
+        await self.spa.read_msg()
+        first = self.spa.get_control_status_snapshot()
+
+        self.spa.set_light(1, True)
+        self.spa.set_pump(2, "Low")
+        self.assertTrue(self.spa.get_light(1))
+        self.assertEqual(self.spa.get_pump(2), "Low")
+        self.assertEqual(self.spa.get_control_status_snapshot(), first)
+        expected = frame(b"\x0a\xbf\x11", b"\x11\x00") + frame(b"\x0a\xbf\x11", b"\x05\x00")
+        self.assertEqual(await asyncio.wait_for(reader.readexactly(len(expected)), .5), expected)
+        await asyncio.sleep(0)
+        updates = []
+        self.spa.add_listener(lambda: updates.append((self.spa.get_light(1), self.spa.get_pump(2))))
+
+        # The gateway ignores both commands and repeats its original status.
+        for _ in range(2):
+            writer.write(packet)
+            await writer.drain()
+            await self.spa.read_msg()
+        self.assertFalse(self.spa.get_light(1))
+        self.assertEqual(self.spa.get_pump(2), "Off")
+        self.assertEqual(updates, [(False, "Off")])
+        snapshot = self.spa.get_control_status_snapshot()
+        self.assertEqual(snapshot["sequence"], first["sequence"] + 2)
+        self.assertFalse(snapshot["light1"])
+        self.assertEqual(snapshot["pump2"], "Off")
+        # Reconciliation is observation only: no repeated toggle is sent.
+        with self.assertRaises(TimeoutError):
+            await asyncio.wait_for(reader.read(1), .05)
+
     async def test_keepalive_missing_fault_log_does_not_disconnect(self):
         self.spa.fault_log_loaded = False
         keepalive = self.task(self.spa.keep_alive_call())
