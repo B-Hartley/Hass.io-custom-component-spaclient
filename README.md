@@ -16,6 +16,8 @@ Since the event where my spa emptied when it was -30°C outside and it took me a
 
 ## Hot Tub Manager development fork
 
+Version `3.7.1.dev6` reconciles optimistic equipment changes on the next accepted status packet, even if its bytes are unchanged. No commands are retried. The initialization failure reporting path is shared.
+
 Version `3.7.1.dev5` consolidates physical status acceptance and extracts the packet decoder into `status.py`. Reserved pump codes and short packets are rejected before modifying cached entity state. The existing snapshot API and equipment commands are unchanged.
 
 This branch reconciles upstream v3.7.1 with physical-status snapshots, packet-derived circulation and bounded, status-independent reconnect diagnostics. Version `3.7.1.dev4` adds optional immutable physical light status for each fitted channel, using the existing upstream status-byte interpretation. Reserved values and absent lights are unknown. The prior dev3 heartbeat watchdog remains; no light or thermostat command behavior changes.
