@@ -17,7 +17,7 @@ This development build exposes `get_connection_diagnostics()` and the Home Assis
 | `outage_seconds` | Time since the first detected failure in the current outage. Cleared by accepted status or intentional close. A failed initial status read starts an outage even if TCP opened successfully. |
 | `status_age_seconds` | Time since the latest accepted status packet, or `null` when invalidated. Repeated identical packets refresh the receipt. |
 
-Reason labels are `connect_error`, `read_timeout`, `read_eof`, `read_error`, `write_error`, `write_timeout`, `request_timeout` and `validation_timeout`. They distinguish failure stages; a timeout or TCP failure does not by itself prove a Wi-Fi, routing, gateway or firmware cause.
+Reason labels are `connect_error`, `read_timeout`, `read_eof`, `read_error`, `write_error`, `write_timeout`, `request_timeout`, `validation_timeout` and `status_timeout`. They distinguish failure stages; a timeout or TCP failure does not by itself prove a Wi-Fi, routing, gateway or firmware cause.
 
 Counters reset when Home Assistant restarts or the Spa Client instance is recreated. The diagnostics payload supplied by this integration excludes configuration, network addresses, MAC addresses, raw packets and exception messages. It is deliberately not a full dump of the client object.
 
