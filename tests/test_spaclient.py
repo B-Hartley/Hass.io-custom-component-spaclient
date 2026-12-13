@@ -19,6 +19,7 @@ def load_spaclient():
     source = Path(os.environ.get("SPACLIENT_SOURCE", Path(__file__).resolve().parents[1] / "custom_components/spaclient/spaclient.py"))
     for name in ("homeassistant", "homeassistant.util", "homeassistant.util.dt", "homeassistant.const", "homeassistant.util.unit_conversion", "spa_test_package", "spa_test_package.const"):
         sys.modules[name] = types.ModuleType(name)
+    sys.modules["spa_test_package"].__path__ = [str(source.parent)]
     sys.modules["homeassistant"].util = sys.modules["homeassistant.util"]
     sys.modules["homeassistant.util"].dt = sys.modules["homeassistant.util.dt"]
     sys.modules["homeassistant.const"].UnitOfTemperature = types.SimpleNamespace(CELSIUS="C", FAHRENHEIT="F")
@@ -337,6 +338,50 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         await self.spa.read_msg()
         self.assertIsNone(self.spa.get_control_status_snapshot())
 
+
+    async def test_invalid_pump_codes_do_not_partially_update_status(self):
+        self.spa.additional_information_loaded = True
+        self.spa.add_info_high_range_min = 80
+        self.spa.add_info_high_range_max = 104
+        self.spa.information_loaded = self.spa.preferences_loaded = True
+        self.spa.configuration_loaded = self.spa.module_identification_loaded = True
+        _, writer = await self.connect()
+        payload = bytearray(24)
+        payload[2], payload[9], payload[10], payload[20] = 76, 1, 4, 78
+        packet = frame(b"\xff\xaf\x13", payload)
+        writer.write(packet)
+        await writer.drain()
+        await self.spa.read_msg()
+        before = self.spa.get_control_status_snapshot()
+        for index, shifts in ((11, (0, 2, 4, 6)), (12, (0, 2))):
+            for shift in shifts:
+                malformed = bytearray(payload)
+                malformed[2] = 70
+                malformed[index] = 3 << shift
+                writer.write(frame(b"\xff\xaf\x13", malformed))
+                await writer.drain()
+                await self.spa.read_msg()
+                self.assertEqual(self.spa.current_temp, 76)
+                self.assertEqual(self.spa.set_temp, 78)
+                self.assertIsNone(self.spa.get_control_status_snapshot())
+        writer.write(packet)
+        await writer.drain()
+        await self.spa.read_msg()
+        self.assertEqual(self.spa.get_control_status_snapshot()["sequence"],
+                         before["sequence"] + 1)
+
+    async def test_identical_status_updates_freshness_without_entity_notification(self):
+        from unittest.mock import Mock
+        listener = Mock()
+        self.spa.add_listener(listener)
+        _, writer = await self.connect()
+        packet = status_frame()
+        for _ in range(3):
+            writer.write(packet)
+            await writer.drain()
+            await self.spa.read_msg()
+        self.assertEqual(self.spa._control_status_sequence, 3)
+        listener.assert_called_once()
 
     async def test_keepalive_missing_fault_log_does_not_disconnect(self):
         self.spa.fault_log_loaded = False
