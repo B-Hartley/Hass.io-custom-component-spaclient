@@ -40,6 +40,7 @@ class spaclient:
         self.status_chunk_array = []
         self._control_status_sequence = 0
         self._control_status_received = None
+        self._status_needs_refresh = False
 
         """ Status update variables """
         self.hold_mode = 0
@@ -178,6 +179,7 @@ class spaclient:
                 reason, status_lost=self.socket_is_connected
             )
         self._control_status_received = None
+        self._status_needs_refresh = False
         self._status_watchdog_since = None
         self.socket_is_connected = False
         self.status_chunk_array = []
@@ -228,6 +230,14 @@ class spaclient:
                 async with asyncio.timeout(IO_TIMEOUT):
                     await writer.wait_closed()
 
+    def _request_failed(self, writer, reason, *, status_lost=False):
+        """Attribute a deadline to its own connection, not a replacement."""
+        if self.socket_s is writer:
+            self._disconnect(reason=reason)
+        elif self.socket_s is None and self._outage_since is None:
+            # Cancellation of a partial read may already have closed it.
+            self._record_connection_failure(reason, status_lost=status_lost)
+
     async def validate_connection(self):
         writer = None
         try:
@@ -242,12 +252,7 @@ class spaclient:
                         return False
                     await asyncio.sleep(0)
         except TimeoutError:
-            if self.socket_s is writer:
-                self._disconnect(reason="validation_timeout")
-            elif self.socket_s is None and self._outage_since is None:
-                # The outer timeout can cancel read_msg, which closes its
-                # partial frame before the timeout is raised here.
-                self._record_connection_failure("validation_timeout")
+            self._request_failed(writer, "validation_timeout")
             return False
         except asyncio.CancelledError:
             if self.socket_s is writer:
@@ -350,7 +355,10 @@ class spaclient:
             self.status_chunk_array = []
             return True
 
-        changed = chunk != self.status_chunk_array
+        # Even an unchanged physical reply must undo an optimistic toggle
+        # that was ignored by the spa. Do not invalidate the physical packet
+        # just because a command was sent.
+        changed = chunk != self.status_chunk_array or self._status_needs_refresh
         if changed:
             if self.socket_is_connected and not (
                 self.information_loaded and self.additional_information_loaded
@@ -362,6 +370,7 @@ class spaclient:
             self._control_status_received = None
             self.status_chunk_array = []
             self.parse_status_update(chunk[3:])
+            self._status_needs_refresh = False
             self.status_chunk_array = chunk
             self.socket_is_connected = True
             if self._outage_since is not None:
@@ -1030,16 +1039,10 @@ class spaclient:
                     await asyncio.sleep(0)
         except (ConnectionError, TimeoutError) as err:
             reason = "request_timeout" if isinstance(err, TimeoutError) else "read_error"
-            if self.socket_s is writer:
-                self._disconnect(reason=reason)
-            elif self.socket_s is None and self._outage_since is None:
-                # A request deadline can cancel a partial read. Preserve the
-                # intentional-cancellation behaviour of read_msg, then record
-                # this deadline as a failure of the owning request.
-                self._record_connection_failure(
-                    reason,
-                    status_lost=was_connected or self._control_status_sequence > first_sequence,
-                )
+            self._request_failed(
+                writer, reason,
+                status_lost=was_connected or self._control_status_sequence > first_sequence,
+            )
             raise
 
     def send_filter_cycles_config(self):
@@ -1089,6 +1092,7 @@ class spaclient:
 
     def send_toggle_message(self, item):
         self.send_message(b'\x0a\xbf\x11', bytes([item]) + b'\x00')
+        self._status_needs_refresh = True
 
 
     def set_aux(self, aux_num, value):
