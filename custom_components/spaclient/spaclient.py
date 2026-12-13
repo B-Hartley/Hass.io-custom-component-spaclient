@@ -7,6 +7,7 @@ import homeassistant.util.dt as dt_util
 # Import the device class from the component that you want to support
 from .const import _LOGGER
 from .version import CLIENT_VERSION
+from .status import STATUS_MESSAGE, decode_snapshot, valid_status
 from homeassistant.const import UnitOfTemperature
 from homeassistant.util.unit_conversion import TemperatureConverter
 
@@ -342,42 +343,45 @@ class spaclient:
                 _LOGGER.debug("Ignoring malformed spa payload", exc_info=True)
                 return True
 
-    def _process_message(self, chunk):
+    def _process_status(self, chunk):
+        """Accept a physical status packet, including unchanged heartbeats."""
+        if not valid_status(chunk[3:-2]):
+            self._control_status_received = None
+            self.status_chunk_array = []
+            return True
 
-        # read_msg has validated framing and CRC. A repeated status frame is
-        # still a physical heartbeat even when no entity value has changed.
-        if chunk[:3] == b'\xff\xaf\x13':
-            if len(chunk) < 28:  # type + 23 status bytes + CRC + terminator
-                self._control_status_received = None
-                self.status_chunk_array = []
+        changed = chunk != self.status_chunk_array
+        if changed:
+            if self.socket_is_connected and not (
+                self.information_loaded and self.additional_information_loaded
+                and self.preferences_loaded and self.configuration_loaded
+                and self.module_identification_loaded
+            ):
                 return True
-            if (chunk == self.status_chunk_array and self.socket_is_connected
-                    and self._control_status_received is not None):
-                self._control_status_sequence += 1
-                self._control_status_received = monotonic()
-                self._status_watchdog_since = self._control_status_received
-                return True
+            # Do not publish freshness until the entire status has parsed.
+            self._control_status_received = None
+            self.status_chunk_array = []
+            self.parse_status_update(chunk[3:])
+            self.status_chunk_array = chunk
+            self.socket_is_connected = True
+            if self._outage_since is not None:
+                _LOGGER.info("Spa status restored after %.1f seconds",
+                             monotonic() - self._outage_since)
+                self._outage_since = None
+
+        # Identical packets renew physical freshness without notifying entities.
+        self._control_status_sequence += 1
+        self._control_status_received = monotonic()
+        self._status_watchdog_since = self._control_status_received
+        if changed:
+            self._notify()
+        return True
+
+    def _process_message(self, chunk):
+        if chunk[:3] == STATUS_MESSAGE:
+            return self._process_status(chunk)
 
         if chunk != self.status_chunk_array:
-            if chunk[0:3] == b'\xff\xaf\x13' and ((self.information_loaded and self.additional_information_loaded and self.preferences_loaded and self.configuration_loaded and self.module_identification_loaded) or (self.socket_is_connected == False)):
-                #_LOGGER.info("Status update = %s", chunk[3:]) #Validation point
-                # A failed parse may mutate cached fields before raising.
-                # Do not permit those fields to be treated as a fresh snapshot.
-                self._control_status_received = None
-                self.status_chunk_array = []
-                self.parse_status_update(chunk[3:])
-                self.status_chunk_array = chunk
-                self.socket_is_connected = True
-                if self._outage_since is not None:
-                    _LOGGER.info("Spa status restored after %.1f seconds",
-                                 monotonic() - self._outage_since)
-                    self._outage_since = None
-                self._control_status_sequence += 1
-                self._control_status_received = monotonic()
-                self._status_watchdog_since = self._control_status_received
-                self._notify()
-                return True
-
             if chunk[0:3] == b'\x0a\xbf\x23':
                 #_LOGGER.info("Filter cycles response = %s", chunk[3:]) #Validation point
                 self.parse_filter_cycles_response(chunk[3:])
@@ -785,72 +789,26 @@ class spaclient:
 
 
     def get_control_status_snapshot(self):
-        """Return local physical status metadata, or None if unavailable.
+        """Return the last accepted physical packet, not optimistic entity state.
 
-        Receipt uses the process monotonic clock. Sequence increases on each
-        accepted physical status frame, including identical frames, and is
-        not reset by reconnect. Consumers must check age themselves.
-        No network I/O or temperature change is performed here.
+        Receipt uses the monotonic clock; sequence increases even on identical
+        packets. Consumers must check age themselves. No I/O is performed.
         """
-        # The accepted packet is immutable and independent of optimistic
-        # local updates made by setters. Identical received packets refresh
-        # its receipt time, not the locally mutated entity fields.
         packet = self.status_chunk_array
         if (self._control_status_received is None or not self.socket_is_connected
-                or not self.additional_information_loaded or len(packet) < 28
-                or packet[:3] != b'\xff\xaf\x13'):
+                or not self.additional_information_loaded
+                or packet[:3] != STATUS_MESSAGE):
             return None
-        payload = packet[3:-2]
-        if not payload[9] & 0x01:
-            return None
-        range_name = "High" if payload[10] & 0x04 else "Low"
-        if range_name == "High":
-            minimum, maximum = self.get_high_range_min(), self.get_high_range_max()
-        else:
-            minimum, maximum = self.get_low_range_min(), self.get_low_range_max()
-        if not 32 <= minimum <= maximum <= 104:
-            return None
-        minimum = round((minimum - 32) * 5 / 9 * 2) / 2
-        maximum = round((maximum - 32) * 5 / 9 * 2) / 2
-        target = payload[20] / 2
-        if not minimum <= target <= maximum:
-            return None
-        pumps = ("Off", "Low", "High", None)
-        # Never infer normal operation from a cached optimistic switch value.
-        if payload[0] == 0x05 or payload[22] == 0x40:
-            native_mode = "hold"
-        elif payload[22] & 0x01:
-            native_mode = "standby"
-        elif payload[0] == 0x01 or payload[1] == 0x01:
-            native_mode = "priming"
-        elif payload[0] != 0 or payload[22] != 0:
-            native_mode = "unknown"
-        else:
-            native_mode = {0: "ready", 1: "rest", 2: "ready_in_rest", 3: "ready_in_rest"}[payload[5] & 0x03]
-        return {
-            "sequence": self._control_status_sequence,
-            "received": self._control_status_received,
-            "target": target,
-            "minimum": minimum,
-            "maximum": maximum,
-            "connected": True,
-            "scale": "Celsius",
-            "range_name": range_name,
-            "pump1": pumps[payload[11] & 0x03],
-            "pump2": pumps[(payload[11] >> 2) & 0x03],
-            # A fresh packet may explicitly report unknown water temperature.
-            "water": payload[2] / 2 if payload[2] != 255 and 40 <= payload[2] <= 84 else None,
-            # Only actual heater-on status is positive evidence. Waiting is
-            # not heating; reserved codes are unknown.
-            "heating": {0: False, 1: True, 2: False}.get((payload[10] & 0x30) >> 4),
-            "native_mode": native_mode,
-            "circulation": bool(payload[13] & 0x02),
-            # Use the same status byte as the upstream light parser, but
-            # preserve unknown/reserved codes and absent equipment. Never
-            # expose the optimistic cached state as physical acknowledgement.
-            "light1": {0: False, 3: True}.get(payload[14] & 0x03) if self.cfg_light_array[0] else None,
-            "light2": {0: False, 3: True}.get((payload[14] >> 2) & 0x03) if self.cfg_light_array[1] else None,
-        }
+        snapshot = decode_snapshot(
+            packet[3:-2],
+            (self.get_low_range_min(), self.get_low_range_max()),
+            (self.get_high_range_min(), self.get_high_range_max()),
+            self.cfg_light_array,
+        )
+        if snapshot is not None:
+            snapshot.update(sequence=self._control_status_sequence,
+                            received=self._control_status_received, connected=True)
+        return snapshot
 
 
     def get_aux(self, aux_num):
