@@ -16,6 +16,8 @@ Since the event where my spa emptied when it was -30°C outside and it took me a
 
 ## Hot Tub Manager development fork
 
+Version `3.7.1.dev7` adds a **Spa Client version** diagnostic sensor, retains the last failed setup attempt's connection details, and includes the loaded version and failure reason in Home Assistant's retry message. Shutdown now waits for the original stream to close even when its reader is cancelled. Reconnect timing and equipment commands are unchanged. See [connection diagnostics](docs/connection-diagnostics.md) for how to distinguish current health from a failed-attempt snapshot.
+
 Version `3.7.1.dev6` reconciles optimistic equipment changes on the next accepted status packet, even if its bytes are unchanged. No commands are retried. The initialization failure reporting path is shared.
 
 Version `3.7.1.dev5` consolidates physical status acceptance and extracts the packet decoder into `status.py`. Reserved pump codes and short packets are rejected before modifying cached entity state. The existing snapshot API and equipment commands are unchanged.
@@ -26,7 +28,7 @@ Version `3.7.1.dev3` preserves the upstream thermostat and equipment logic and a
 
 ### Verified installation package
 
-Use the **Verified fork installation package** GitHub Actions workflow on the `feature/physical-status-snapshot` branch. Download its `spaclient-verified-fork` artifact and extract the inner versioned ZIP into the Home Assistant configuration directory, replacing `custom_components/spaclient` after making a backup. Restart HA and verify the loaded runtime version in integration diagnostics. The package is built only after regression tests pass; packaging checks the fork identity, runtime version, required files and physical status methods. The default `master` branch tracks upstream and is not the installation source for this development fork.
+Use the **Verified fork installation package** GitHub Actions workflow on the `feature/physical-status-snapshot` branch. Download its `spaclient-verified-fork` artifact and extract the inner versioned ZIP into the Home Assistant configuration directory, replacing `custom_components/spaclient` after making a backup. Restart HA and verify the loaded runtime version using the **Spa Client version** sensor or integration diagnostics. The package is built only after regression tests pass; packaging checks the fork identity, runtime version, required files and physical status methods. The default `master` branch is not the installation source for this development fork.
 
 The HACS default entry points at upstream and must not be used to update the physical-evidence fork. A successful manual package build does not certify HACS publishing or physical commissioning.
 

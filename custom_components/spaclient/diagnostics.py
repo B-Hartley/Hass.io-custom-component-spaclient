@@ -34,15 +34,20 @@ async def async_get_config_entry_diagnostics(
         "connection": None,
     }
     data = hass.data.get(DOMAIN, {}).get(entry.entry_id, {})
-    spa = data.get(SPA)
-    getter = getattr(spa, "get_connection_diagnostics", None)
-    if not callable(getter):
-        return result
-    try:
-        raw = getter()
-    except Exception:
-        result["status"] = "unavailable"
-        return result
+    if "setup_failure" in data:
+        raw = data["setup_failure"]
+        status = "setup_retry"
+    else:
+        spa = data.get(SPA)
+        getter = getattr(spa, "get_connection_diagnostics", None)
+        if not callable(getter):
+            return result
+        try:
+            raw = getter()
+        except Exception:
+            result["status"] = "unavailable"
+            return result
+        status = "available"
     if not isinstance(raw, dict):
         result["status"] = "unavailable"
         return result
@@ -66,5 +71,5 @@ async def async_get_config_entry_diagnostics(
     reason = raw.get("last_disconnect_reason")
     connection["last_tcp_error_type"] = error if isinstance(error, str) and error in _ERRORS else None
     connection["last_disconnect_reason"] = reason if isinstance(reason, str) and reason in _REASONS else None
-    result.update(status="available", connection=connection)
+    result.update(status=status, connection=connection)
     return result

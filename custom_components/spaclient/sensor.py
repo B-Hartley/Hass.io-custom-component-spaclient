@@ -2,7 +2,9 @@
 # Import the device class from the component that you want to support
 from . import SpaClientDevice
 from .const import _LOGGER, DOMAIN, ICONS, FAULT_MSG, SPA
+from .version import CLIENT_VERSION
 from homeassistant.components.sensor import SensorEntity
+from homeassistant.const import EntityCategory
 
 
 
@@ -13,6 +15,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
     entities = []
 
     entities.append(SpaFaultLog(spaclient, config_entry))
+    entities.append(SpaClientVersion(spaclient, config_entry))
 
     async_add_entities(entities, True)
 
@@ -55,3 +58,24 @@ class SpaFaultLog(SpaClientDevice, SensorEntity):
     def available(self) -> bool:
         """Return True if entity is available."""
         return self._spaclient.get_gateway_status()
+
+
+class SpaClientVersion(SpaClientDevice, SensorEntity):
+    """Report the loaded integration version, even while the spa is offline."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, spaclient, config_entry):
+        """Initialize the diagnostic sensor."""
+        super().__init__(spaclient, config_entry)
+        self._attr_translation_key = "client_version"
+
+    @property
+    def unique_id(self) -> str:
+        """Return a unique ID."""
+        return f"{self._spaclient.get_macaddr().replace(':', '')}#client_version"
+
+    @property
+    def native_value(self):
+        """Return the version imported by this Home Assistant process."""
+        return CLIENT_VERSION

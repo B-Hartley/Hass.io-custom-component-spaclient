@@ -968,6 +968,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             "ConfigEntryNotReady": ConfigEntryNotReady,
             "CannotConnect": CannotConnect, "AlreadyConfigured": AlreadyConfigured,
             "_LOGGER": logging.getLogger("spaclient_lifecycle_test"),
+            "CLIENT_VERSION": spa_module.CLIENT_VERSION,
         }
         source_dir = Path(spa_module.__file__).parent
         self.functions = load_functions(
@@ -1003,22 +1004,56 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.setup())
         self.registry.async_remove.assert_not_called()
 
-    async def test_failed_connection_cleans_up_entry(self):
-        self.spa.validate_connection.return_value = False
-        with self.assertRaises(ConfigEntryNotReady):
-            await self.setup()
-        self.assertEqual(self.hass.data["spaclient"], {})
+    async def test_failed_connection_preserves_only_failure_diagnostics(self):
+        self.spa.validate_connection = spa_module.spaclient.validate_connection.__get__(self.spa)
+        with patch.object(spa_module.asyncio, "open_connection",
+                          side_effect=ConnectionRefusedError("private network address")):
+            with self.assertRaises(ConfigEntryNotReady) as raised:
+                await self.setup()
+        self.assertIn(spa_module.CLIENT_VERSION, str(raised.exception))
+        self.assertIn("connect_error: ConnectionRefusedError", str(raised.exception))
+        self.assertNotIn("private", str(raised.exception))
+        data = self.hass.data["spaclient"][self.entry.entry_id]
+        self.assertEqual(set(data), {"setup_failure"})
+        failure = data["setup_failure"]
+        self.assertEqual(failure["last_tcp_error_type"], "ConnectionRefusedError")
+        self.assertEqual(failure["tcp_failures"], 1)
+        self.assertFalse(failure["tcp_open"])
+        self.assertIsNotNone(failure["outage_seconds"])
+        self.assertIsNone(self.spa.get_connection_diagnostics()["outage_seconds"])
         self.assertEqual(self.created_tasks, [])
         self.assertEqual(self.unload_callbacks, [])
         self.spa.close.assert_awaited_once()
 
-    async def test_setup_timeout_cleans_up_entry(self):
-        self.spa.send_information_request.side_effect = TimeoutError("No reply")
-        with self.assertRaises(ConfigEntryNotReady):
+    async def test_setup_timeout_preserves_reason_without_historical_tcp_error(self):
+        self.spa._last_connection_error = "ConnectionRefusedError"
+
+        async def missing_information():
+            self.spa._disconnect(reason="request_timeout")
+            raise TimeoutError("private network address")
+
+        self.spa.send_information_request.side_effect = missing_information
+        with self.assertRaises(ConfigEntryNotReady) as raised:
             await self.setup()
-        self.assertEqual(self.hass.data["spaclient"], {})
+        self.assertIn("request_timeout", str(raised.exception))
+        self.assertNotIn("ConnectionRefusedError", str(raised.exception))
+        self.assertNotIn("private", str(raised.exception))
+        failure = self.hass.data["spaclient"][self.entry.entry_id]["setup_failure"]
+        self.assertEqual(failure["last_disconnect_reason"], "request_timeout")
+        self.assertIsNotNone(failure["outage_seconds"])
         self.assertEqual(self.created_tasks, [])
         self.spa.close.assert_awaited_once()
+
+    async def test_successful_retry_replaces_failure_snapshot(self):
+        self.spa.validate_connection.return_value = False
+        with self.assertRaises(ConfigEntryNotReady):
+            await self.setup()
+        self.assertIn("setup_failure", self.hass.data["spaclient"][self.entry.entry_id])
+        self.spa.validate_connection.return_value = True
+        self.assertTrue(await self.setup())
+        data = self.hass.data["spaclient"][self.entry.entry_id]
+        self.assertNotIn("setup_failure", data)
+        self.assertIs(data["spa"], self.spa)
 
     async def test_failed_platform_setup_cancels_created_tasks(self):
         self.hass.config_entries.async_forward_entry_setups.side_effect = RuntimeError("Platform failed")
@@ -1057,6 +1092,29 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assert_tasks_stopped()
         self.assertEqual(self.hass.data["spaclient"], {})
         self.spa.close.assert_awaited_once()
+
+    async def test_unload_waits_for_original_writer_while_reader_is_cancelled(self):
+        from unittest.mock import AsyncMock, Mock
+
+        reading = asyncio.Event()
+
+        async def blocked_read(length):
+            reading.set()
+            await asyncio.Future()
+
+        writer = Mock(wait_closed=AsyncMock())
+        self.spa.socket_s = writer
+        self.spa._reader = types.SimpleNamespace(readexactly=blocked_read)
+        self.spa.read_all_msg = self.spa.read_msg
+        await self.setup()
+        await asyncio.wait_for(reading.wait(), 1)
+        self.assertTrue(await self.functions["async_unload_entry"](self.hass, self.entry))
+        writer.close.assert_called_once_with()
+        writer.wait_closed.assert_awaited_once_with()
+        self.assert_tasks_stopped()
+        self.assertIsNone(self.spa.socket_s)
+        self.assertIsNone(self.spa._reader)
+        self.assertEqual(self.spa.get_connection_diagnostics()["status_losses"], 0)
 
     async def test_failed_unload_preserves_connection_and_background_tasks(self):
         await self.setup()

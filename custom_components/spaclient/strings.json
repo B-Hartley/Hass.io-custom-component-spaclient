@@ -50,6 +50,9 @@
             }
         },
         "sensor": {
+            "client_version": {
+                "name": "Spa Client version"
+            },
             "last_known_fault": {
                 "name": "Last known fault"
             }

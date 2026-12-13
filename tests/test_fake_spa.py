@@ -32,7 +32,7 @@ SETUP_REQUESTS = (
 def load_platform(platform, package_name, ha_modules):
     """Load a real platform module with minimal Home Assistant stand-ins."""
     package = types.ModuleType(package_name)
-    package.__path__ = []
+    package.__path__ = [str(Path(spa_module.__file__).parent)]
 
     class SpaClientDevice:
         def __init__(self, spaclient, config_entry):
@@ -49,6 +49,7 @@ def load_platform(platform, package_name, ha_modules):
     sys.modules.setdefault("homeassistant.components", types.ModuleType("homeassistant.components"))
     ha_const = sys.modules["homeassistant.const"]
     ha_const.ATTR_TEMPERATURE = "temperature"
+    ha_const.EntityCategory = types.SimpleNamespace(DIAGNOSTIC="diagnostic")
     ha_const.PRECISION_HALVES, ha_const.PRECISION_WHOLE = 0.5, 1.0
     sys.modules.update(ha_modules)
     source = Path(spa_module.__file__).parent / (platform + ".py")

@@ -50,6 +50,9 @@
             }
         },
         "sensor": {
+            "client_version": {
+                "name": "Spa Client-versjon"
+            },
             "last_known_fault": {
                 "name": "Siste kjente feil"
             }

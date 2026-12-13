@@ -9,6 +9,7 @@ from .const import (
     SPACLIENT_COMPONENTS,
 )
 from .spaclient import spaclient
+from .version import CLIENT_VERSION
 from homeassistant.const import (
     CONF_HOST,
     CONF_NAME,
@@ -35,7 +36,7 @@ async def async_setup_entry(hass, config_entry):
 
     try:
         if not await spa.validate_connection():
-            raise ConfigEntryNotReady("Unable to connect to the spa")
+            raise ConnectionError("Unable to connect to the spa")
 
         await spa.send_additional_information_request()
         await spa.send_configuration_request()
@@ -54,9 +55,17 @@ async def async_setup_entry(hass, config_entry):
         _remove_standby_switch(hass, spa)
         await hass.config_entries.async_forward_entry_setups(config_entry, SPACLIENT_COMPONENTS)
     except (OSError, TimeoutError) as err:
+        # Closing clears live availability and the outage clock. Keep only the
+        # last attempt's health snapshot so a setup retry can be diagnosed.
+        failure = spa.get_connection_diagnostics()
         await _async_close(data)
-        hass.data[DOMAIN].pop(config_entry.entry_id)
-        raise ConfigEntryNotReady("Spa did not respond during setup") from err
+        hass.data[DOMAIN][config_entry.entry_id] = {"setup_failure": failure}
+        reason = failure["last_disconnect_reason"] or type(err).__name__
+        if reason == "connect_error" and failure["last_tcp_error_type"]:
+            reason += f": {failure['last_tcp_error_type']}"
+        raise ConfigEntryNotReady(
+            f"Spa Client {CLIENT_VERSION} could not start ({reason})"
+        ) from err
     except BaseException:
         await _async_close(data)
         hass.data[DOMAIN].pop(config_entry.entry_id)
@@ -92,7 +101,7 @@ async def async_unload_entry(hass, config_entry) -> bool:
 
 
 async def _async_close(data):
-    """Stop all readers and timers before closing the spa connection."""
+    """Cancel readers and timers, close the stream, then collect the tasks."""
     tasks = list(data["tasks"])
     if data["sync_time_task"] is not None:
         tasks.append(data["sync_time_task"])
@@ -100,8 +109,12 @@ async def _async_close(data):
     data["sync_time_task"] = None
     for task in tasks:
         task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
-    await data[SPA].close()
+    try:
+        # Capture the writer before a cancelled read can detach it, so close()
+        # can wait for that stream to finish closing within its deadline.
+        await data[SPA].close()
+    finally:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def update_listener(hass, config_entry):
